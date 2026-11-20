@@ -1,2 +1,4 @@
 target/
 *.swp
+dependency-metadata.json
+__pycache__/
