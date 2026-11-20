@@ -101,6 +101,8 @@ pub enum Error {
     UnknownDimension,
     /// The key already holds a live reservation with other amounts.
     KeyConflict,
+    /// `reserve_maintenance` named a dimension that is not declared as a maintenance dimension.
+    NotMaintenance,
 }
 
 impl std::fmt::Display for Error {
@@ -113,6 +115,7 @@ impl std::fmt::Display for Error {
             Error::ReserveAboveLimit => "reserve exceeds the limit",
             Error::UnknownDimension => "the account does not declare this dimension",
             Error::KeyConflict => "the key holds a live reservation with other amounts",
+            Error::NotMaintenance => "the dimension is not a maintenance dimension",
         };
         f.write_str(s)
     }
@@ -148,6 +151,12 @@ struct Account {
     evictable: Vec<Evictable>,
     #[serde(default)]
     audit: Vec<AuditEntry>,
+    /// Entries kept in `audit`; `None` = `AUDIT_CAP`. 0 keeps none (the holder logs on its own).
+    #[serde(default)]
+    audit_cap: Option<usize>,
+    /// Dimensions `reserve_maintenance` may use while admission is closed (the account's own listing/reconcile calls).
+    #[serde(default)]
+    maintenance_dims: Vec<Dim>,
 }
 
 /// Why admission is closed; each reason is cleared on its own.
@@ -246,6 +255,8 @@ impl Ledger {
                         closed_withheld: false,
                         evictable: Vec::new(),
                         audit: Vec::new(),
+                        audit_cap: None,
+                        maintenance_dims: Vec::new(),
                     },
                 );
             }
@@ -302,6 +313,81 @@ impl Ledger {
         now: i64,
         ttl_secs: i64,
     ) -> Result<Reserve, Error> {
+        self.reserve_inner(
+            account, holder, key, amounts, priority, now, ttl_secs, false,
+        )
+    }
+
+    /// Declares which dimensions the account's own maintenance calls (a reconcile listing) use; see `reserve_maintenance`.
+    pub fn set_maintenance_dims(&mut self, account: &str, dims: Vec<Dim>) -> Result<(), Error> {
+        self.accounts
+            .get_mut(account)
+            .ok_or(Error::UnknownAccount)?
+            .maintenance_dims = dims;
+        Ok(())
+    }
+
+    /// Like `reserve`, but admission closure (mismatch, withhold, manual) does not refuse it, so the holder can list
+    /// the account again to prove it healthy. Only dimensions declared by `set_maintenance_dims` are allowed
+    /// (`Err(NotMaintenance)` otherwise), and the call windows and the ceiling still bind. Priority is 0.
+    pub fn reserve_maintenance(
+        &mut self,
+        account: &str,
+        holder: &str,
+        key: &str,
+        amounts: &Amounts,
+        now: i64,
+        ttl_secs: i64,
+    ) -> Result<Reserve, Error> {
+        self.drop_expired(now);
+        let a = self.accounts.get(account).ok_or(Error::UnknownAccount)?;
+        if a.config.holder != holder {
+            return Err(Error::WrongHolder);
+        }
+        if amounts.keys().any(|d| !a.maintenance_dims.contains(d)) {
+            return Err(Error::NotMaintenance);
+        }
+        self.reserve_inner(account, holder, key, amounts, 0, now, ttl_secs, true)
+    }
+
+    /// Sets how many audit entries an account keeps (default `AUDIT_CAP`; 0 keeps none).
+    pub fn set_audit_cap(&mut self, account: &str, cap: usize) -> Result<(), Error> {
+        let a = self
+            .accounts
+            .get_mut(account)
+            .ok_or(Error::UnknownAccount)?;
+        a.audit_cap = Some(cap);
+        if a.audit.len() > cap {
+            let drop = a.audit.len() - cap;
+            a.audit.drain(..drop);
+        }
+        Ok(())
+    }
+
+    /// Takes the audit entries out of the ledger (oldest first) so the holder can append them to its own log and
+    /// the serialised snapshot stays small.
+    pub fn drain_audit(&mut self, account: &str) -> Result<Vec<AuditEntry>, Error> {
+        Ok(std::mem::take(
+            &mut self
+                .accounts
+                .get_mut(account)
+                .ok_or(Error::UnknownAccount)?
+                .audit,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reserve_inner(
+        &mut self,
+        account: &str,
+        holder: &str,
+        key: &str,
+        amounts: &Amounts,
+        priority: u8,
+        now: i64,
+        ttl_secs: i64,
+        maintenance: bool,
+    ) -> Result<Reserve, Error> {
         self.drop_expired(now);
         self.roll(account, now);
         let a = self.accounts.get(account).ok_or(Error::UnknownAccount)?;
@@ -326,7 +412,7 @@ impl Ledger {
         if amounts.keys().any(|d| !a.config.dims.contains_key(d)) {
             return Err(Error::UnknownDimension);
         }
-        if a.closed || a.closed_mismatch || a.closed_withheld {
+        if !maintenance && (a.closed || a.closed_mismatch || a.closed_withheld) {
             return Ok(Reserve::Refused(Refusal::AdmissionClosed));
         }
         let mut short_by = Amounts::new();
@@ -416,9 +502,13 @@ impl Ledger {
     }
 
     fn push_audit(a: &mut Account, e: AuditEntry) {
+        let cap = a.audit_cap.unwrap_or(AUDIT_CAP);
+        if cap == 0 {
+            return;
+        }
         a.audit.push(e);
-        if a.audit.len() > AUDIT_CAP {
-            let drop = a.audit.len() - AUDIT_CAP;
+        if a.audit.len() > cap {
+            let drop = a.audit.len() - cap;
             a.audit.drain(..drop);
         }
     }

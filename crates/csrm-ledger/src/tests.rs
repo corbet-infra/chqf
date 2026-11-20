@@ -549,3 +549,84 @@ fn state_saved_before_the_closure_split_still_loads() {
         }
     );
 }
+
+#[test]
+fn the_audit_can_be_drained_or_capped_so_the_snapshot_stays_small() {
+    let mut l = ledger(1_000, 0);
+    commit_stored(&mut l, 500);
+    for i in 0..5 {
+        l.free(
+            "b2",
+            "radar",
+            &format!("o{i}"),
+            &amounts(&[("stored", 1)]),
+            T0,
+        )
+        .unwrap();
+    }
+    let drained = l.drain_audit("b2").unwrap();
+    assert_eq!(drained.len(), 5);
+    assert_eq!(drained[0].key, "o0");
+    assert!(l.audit("b2").unwrap().is_empty());
+    l.set_audit_cap("b2", 2).unwrap();
+    for i in 0..5 {
+        l.charge(
+            "b2",
+            "radar",
+            &format!("c{i}"),
+            &amounts(&[("stored", 1)]),
+            T0,
+        )
+        .unwrap();
+    }
+    let kept = l.audit("b2").unwrap();
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[1].key, "c4");
+    l.set_audit_cap("b2", 0).unwrap();
+    l.free("b2", "radar", "x", &amounts(&[("stored", 1)]), T0)
+        .unwrap();
+    assert!(l.audit("b2").unwrap().is_empty());
+    // the committed amounts still moved
+    assert_eq!(
+        l.balance("b2", T0).unwrap()["stored"].committed,
+        500 - 5 + 5 - 1
+    );
+}
+
+fn calls(n: u64) -> Amounts {
+    amounts(&[("class_b", n)])
+}
+
+#[test]
+fn a_closed_account_can_still_reserve_its_declared_maintenance_calls() {
+    let mut l = ledger(1_000, 0); // class_b: 2500 per day
+    l.set_maintenance_dims("b2", vec!["class_b".to_string()])
+        .unwrap();
+    l.set_closed("b2", true).unwrap();
+    l.set_withheld("b2", true).unwrap();
+    assert_eq!(
+        l.reserve("b2", "radar", "list1", &calls(100), 1, T0, 60)
+            .unwrap(),
+        Reserve::Refused(Refusal::AdmissionClosed)
+    );
+    assert!(matches!(
+        l.reserve_maintenance("b2", "radar", "list1", &calls(100), T0, 60)
+            .unwrap(),
+        Reserve::Granted { .. }
+    ));
+    // only declared maintenance dimensions; stored bytes stay closed
+    assert_eq!(
+        l.reserve_maintenance("b2", "radar", "w", &amounts(&[("stored", 1)]), T0, 60),
+        Err(Error::NotMaintenance)
+    );
+    assert_eq!(
+        l.reserve_maintenance("b2", "other", "w", &calls(1), T0, 60),
+        Err(Error::WrongHolder)
+    );
+    // the call window still binds
+    assert_eq!(
+        l.reserve_maintenance("b2", "radar", "big", &calls(2_450), T0, 60)
+            .unwrap(),
+        Reserve::Refused(Refusal::OverCallWindow)
+    );
+}
