@@ -34,7 +34,7 @@ eviction = ["jfs-trash"]
 
 [volume.jfs-a]
 store = "juicefs"
-meta_env = "CSRM_META_JFS_A"
+meta_pod = "dbs/pg-a-1"
 bucket = "wrm-jfs-a"
 trash_days = 7
 stored_ratio = 0.9
@@ -42,12 +42,12 @@ cache_dirs = ["sccache-trusted", "sccache-ci", "kache-trusted", "kache-ci"]
 
 [volume.jfs-b]
 store = "juicefs"
-meta_env = "CSRM_META_JFS_B"
+meta_pod = "dbs/pg-b-1"
 bucket = "wrm-jfs-b"
 stored_ratio = 0.9
 
 [volume.jfs-c]
 store = "juicefs"
-meta_env = "CSRM_META_JFS_C"
+meta_pod = "dbs/pg-c-1"
 bucket = "wrm-jfs-c"
 stored_ratio = 0.9

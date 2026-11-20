@@ -36,6 +36,52 @@ impl Sql for Psql {
     }
 }
 
+/// `kubectl exec` into the pgEdge pod (`psql -U postgres -d <db>` inside the pod, local socket): the way srv reads the copy on its own cluster.
+pub struct KubectlPsql {
+    pub namespace: String,
+    pub pod: String,
+    pub db: String,
+}
+
+impl Sql for KubectlPsql {
+    fn query(&self, _url: &str, sql: &str) -> Result<String, String> {
+        let out = Command::new("kubectl")
+            .args([
+                "-n",
+                &self.namespace,
+                "exec",
+                &self.pod,
+                "-c",
+                "postgres",
+                "--",
+                "psql",
+                "-U",
+                "postgres",
+                "-d",
+                &self.db,
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-At",
+                "-F",
+                "|",
+                "-c",
+                sql,
+            ])
+            .output()
+            .map_err(|e| format!("kubectl: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "kubectl exec psql failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+}
+
 fn first_row(out: &str) -> Vec<&str> {
     out.lines().next().unwrap_or("").split('|').collect()
 }
@@ -127,6 +173,8 @@ mod tests {
         Volume {
             store: "juicefs".into(),
             meta_env: "X".into(),
+            meta_pod: None,
+            meta_db: None,
             bucket: "b".into(),
             trash_days: 7,
             stored_ratio: ratio,

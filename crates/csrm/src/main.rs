@@ -131,11 +131,27 @@ fn collect_all(
 ) -> Result<Observations, String> {
     let mut obs = previous.unwrap_or_default();
     for (name, vol) in &cat.volume {
-        let Ok(url) = std::env::var(&vol.meta_env) else {
-            eprintln!("csrm: volume {name}: ${} is not set, skipped", vol.meta_env);
-            continue;
+        let (url, runner): (String, Box<dyn collect::juicefs::Sql>) = match &vol.meta_pod {
+            Some(np) => {
+                let (namespace, pod) = np.split_once('/').unwrap_or(("", np));
+                (
+                    String::new(),
+                    Box::new(collect::juicefs::KubectlPsql {
+                        namespace: namespace.into(),
+                        pod: pod.into(),
+                        db: vol.meta_db.clone().unwrap_or_else(|| name.clone()),
+                    }),
+                )
+            }
+            None => match std::env::var(&vol.meta_env) {
+                Ok(u) => (u, Box::new(collect::juicefs::Psql)),
+                Err(_) => {
+                    eprintln!("csrm: volume {name}: ${} is not set, skipped", vol.meta_env);
+                    continue;
+                }
+            },
         };
-        match collect::juicefs::collect_volume(&collect::juicefs::Psql, &url, vol, deep, now) {
+        match collect::juicefs::collect_volume(runner.as_ref(), &url, vol, deep, now) {
             Ok(mut o) => {
                 if let (false, Some(old)) = (deep, obs.buckets.get(&vol.bucket)) {
                     o.garbage = old.garbage.clone(); // keep the last deep numbers between deep runs

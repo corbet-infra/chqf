@@ -111,8 +111,15 @@ pub struct Bucket {
 pub struct Volume {
     /// `juicefs`
     pub store: String,
-    /// Environment variable that holds the metadata database URL (psql syntax); the URL itself is a secret.
+    /// Environment variable that holds the metadata database URL (psql syntax); the URL itself is a secret. Not needed with `meta_pod`.
+    #[serde(default)]
     pub meta_env: String,
+    /// Reach the metadata database by `kubectl exec` into a pod instead (`namespace/pod`, container `postgres`): how srv reads the pgEdge copy that lives on its own k3s.
+    #[serde(default)]
+    pub meta_pod: Option<String>,
+    /// Database name inside that pod (`jfs-a`); defaults to the volume name.
+    #[serde(default)]
+    pub meta_db: Option<String>,
     pub bucket: String,
     #[serde(default = "default_trash_days")]
     pub trash_days: u32,
@@ -183,6 +190,16 @@ impl Catalogue {
                 return Err(format!(
                     "volume {name}: bucket {:?} is not declared",
                     v.bucket
+                ));
+            }
+            if v.meta_env.is_empty() && v.meta_pod.is_none() {
+                return Err(format!("volume {name}: needs meta_env or meta_pod"));
+            }
+            if let Some(p) = &v.meta_pod
+                && p.split('/').count() != 2
+            {
+                return Err(format!(
+                    "volume {name}: meta_pod must be namespace/pod, got {p:?}"
                 ));
             }
         }
@@ -264,5 +281,25 @@ cache_dirs = ["kache-trusted"]
         assert!(Catalogue::parse(&bad).unwrap_err().contains("not declared"));
         let bad = GOOD.replace("0.035", "0.9");
         assert!(Catalogue::parse(&bad).unwrap_err().contains("out of range"));
+        let bad = GOOD.replace("meta_env = \"CSRM_META_JFS_A\"\n", "");
+        assert!(
+            Catalogue::parse(&bad)
+                .unwrap_err()
+                .contains("needs meta_env or meta_pod")
+        );
+        let ok = GOOD.replace(
+            "meta_env = \"CSRM_META_JFS_A\"",
+            "meta_pod = \"dbs/pg-k8s-nas-1\"",
+        );
+        assert!(Catalogue::parse(&ok).is_ok());
+        let bad = GOOD.replace(
+            "meta_env = \"CSRM_META_JFS_A\"",
+            "meta_pod = \"nonamespace\"",
+        );
+        assert!(
+            Catalogue::parse(&bad)
+                .unwrap_err()
+                .contains("namespace/pod")
+        );
     }
 }
