@@ -1,0 +1,53 @@
+# Example storage catalogue (the real one is generated from infra catalog/storage). Providers carry the ACCOUNT allowance; buckets only name their provider.
+order = ["jfs-trash", "orphans", "incomplete-multipart", "cache", "app-priority"]
+
+[provider.s4]
+kind = "s3"
+account = "mega-s4"
+endpoint = "https://s3.eu-luxembourg-2.megas4.com"
+region = "eu-luxembourg-2"
+allowance = { stored_bytes = "3TiB", transfer_bytes_month = "15TiB" }
+headroom_ratio = 0.035
+peak_write_bytes_per_sec = "50MiB"
+interval_secs = 600
+
+[bucket.wrm-jfs-a]
+provider = "s4"
+owner = "jfs-a"
+class = "volume-data"
+priority = 90
+eviction = ["jfs-trash", "cache"]
+
+[bucket.wrm-jfs-b]
+provider = "s4"
+owner = "jfs-b"
+class = "volume-data"
+priority = 95
+eviction = ["jfs-trash"]
+
+[bucket.wrm-jfs-c]
+provider = "s4"
+owner = "jfs-c"
+class = "volume-data"
+priority = 80
+eviction = ["jfs-trash"]
+
+[volume.jfs-a]
+store = "juicefs"
+meta_env = "CSRM_META_JFS_A"
+bucket = "wrm-jfs-a"
+trash_days = 7
+stored_ratio = 0.9
+cache_dirs = ["sccache-trusted", "sccache-ci", "kache-trusted", "kache-ci"]
+
+[volume.jfs-b]
+store = "juicefs"
+meta_env = "CSRM_META_JFS_B"
+bucket = "wrm-jfs-b"
+stored_ratio = 0.9
+
+[volume.jfs-c]
+store = "juicefs"
+meta_env = "CSRM_META_JFS_C"
+bucket = "wrm-jfs-c"
+stored_ratio = 0.9
