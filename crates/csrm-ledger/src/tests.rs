@@ -73,14 +73,14 @@ fn reserved_amounts_count_against_the_ceiling_until_released() {
     let mut l = ledger(100, 0);
     let a = grant(&mut l, 60, T0);
     assert!(matches!(
-        l.reserve("b2", "radar", "k", &amounts(&[("stored", 50)]), 1, T0, 60)
+        l.reserve("b2", "radar", "k2", &amounts(&[("stored", 50)]), 1, T0, 60)
             .unwrap(),
         Reserve::Refused(_)
     ));
     assert_eq!(l.balance("b2", T0).unwrap()["stored"].reserved, 60);
     l.release(a).unwrap();
     assert!(matches!(
-        l.reserve("b2", "radar", "k", &amounts(&[("stored", 50)]), 1, T0, 60)
+        l.reserve("b2", "radar", "k3", &amounts(&[("stored", 50)]), 1, T0, 60)
             .unwrap(),
         Reserve::Granted { .. }
     ));
@@ -344,4 +344,208 @@ fn replacing_an_account_keeps_what_was_committed() {
     l.add_account(account(200, 10)).unwrap();
     let b = l.balance("b2", T0).unwrap()["stored"];
     assert_eq!((b.committed, b.limit, b.ceiling), (30, 200, 190));
+}
+
+fn commit_stored(l: &mut Ledger, n: u64) {
+    let id = grant(l, n, T0);
+    l.commit(id, &amounts(&[("stored", n)]), T0).unwrap();
+}
+
+#[test]
+fn free_lowers_committed_is_audited_and_a_full_box_recovers() {
+    let mut l = ledger(100, 0);
+    commit_stored(&mut l, 100);
+    assert!(matches!(
+        l.reserve("b2", "radar", "n", &amounts(&[("stored", 1)]), 1, T0, 60)
+            .unwrap(),
+        Reserve::NeedsEviction { .. } | Reserve::Refused(_)
+    ));
+    l.free("b2", "radar", "obj-1", &amounts(&[("stored", 40)]), T0)
+        .unwrap();
+    assert_eq!(l.balance("b2", T0).unwrap()["stored"].committed, 60);
+    assert!(matches!(
+        l.reserve("b2", "radar", "n2", &amounts(&[("stored", 40)]), 1, T0, 60)
+            .unwrap(),
+        Reserve::Granted { .. }
+    ));
+    let log = l.audit("b2").unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].kind, AuditKind::Free);
+    assert_eq!(log[0].key, "obj-1");
+    // freeing more than is booked saturates at 0
+    l.free("b2", "radar", "x", &amounts(&[("stored", 1_000)]), T0)
+        .unwrap();
+    assert_eq!(l.balance("b2", T0).unwrap()["stored"].committed, 0);
+    assert_eq!(
+        l.free("b2", "other", "x", &amounts(&[("stored", 1)]), T0),
+        Err(Error::WrongHolder)
+    );
+    assert_eq!(
+        l.free("b2", "radar", "x", &amounts(&[("nope", 1)]), T0),
+        Err(Error::UnknownDimension)
+    );
+}
+
+#[test]
+fn a_late_charge_is_booked_without_a_reservation_even_above_the_ceiling() {
+    let mut l = ledger(100, 0);
+    commit_stored(&mut l, 90);
+    l.charge("b2", "radar", "late", &amounts(&[("stored", 30)]), T0)
+        .unwrap();
+    assert_eq!(l.balance("b2", T0).unwrap()["stored"].committed, 120);
+    assert_eq!(l.audit("b2").unwrap()[0].kind, AuditKind::Charge);
+    assert_eq!(
+        l.charge("b2", "other", "x", &amounts(&[("stored", 1)]), T0),
+        Err(Error::WrongHolder)
+    );
+    assert_eq!(
+        l.charge("b2", "radar", "x", &amounts(&[("nope", 1)]), T0),
+        Err(Error::UnknownDimension)
+    );
+}
+
+#[test]
+fn in_flight_reservations_are_not_a_reconcile_mismatch() {
+    let mut l = ledger(10_000, 0);
+    commit_stored(&mut l, 5_000);
+    let _ = grant_key(&mut l, "inflight", 1_000);
+    // committed 5_000 <= observed <= committed + reserved 6_000
+    for obs in [5_000, 5_500, 6_000] {
+        assert_eq!(
+            l.reconcile("b2", &amounts(&[("stored", obs)]), T0).unwrap(),
+            Reconcile::Ok
+        );
+    }
+    assert!(!l.is_closed("b2").unwrap());
+    // above the range by more than the tolerance (1 %) closes; below committed does too
+    assert!(matches!(
+        l.reconcile("b2", &amounts(&[("stored", 6_200)]), T0)
+            .unwrap(),
+        Reconcile::Mismatch { .. }
+    ));
+    l.clear_mismatch("b2").unwrap();
+    match l
+        .reconcile("b2", &amounts(&[("stored", 4_000)]), T0)
+        .unwrap()
+    {
+        Reconcile::Mismatch { delta } => assert_eq!(delta["stored"], -1_000),
+        o => panic!("{o:?}"),
+    }
+}
+
+fn grant_key(l: &mut Ledger, key: &str, n: u64) -> u64 {
+    match l
+        .reserve("b2", "radar", key, &amounts(&[("stored", n)]), 1, T0, 600)
+        .unwrap()
+    {
+        Reserve::Granted { id, .. } => id,
+        o => panic!("{o:?}"),
+    }
+}
+
+#[test]
+fn the_tolerance_does_not_round_down_to_zero_on_small_amounts() {
+    let mut l = ledger(10_000, 0);
+    commit_stored(&mut l, 500);
+    // 1 % of 505 is 5.05 -> 6 with rounding up; 505 vs 500 is within, 510 is not
+    assert_eq!(
+        l.reconcile("b2", &amounts(&[("stored", 505)]), T0).unwrap(),
+        Reconcile::Ok
+    );
+    assert!(matches!(
+        l.reconcile("b2", &amounts(&[("stored", 510)]), T0).unwrap(),
+        Reconcile::Mismatch { .. }
+    ));
+}
+
+#[test]
+fn each_closure_reason_is_cleared_on_its_own() {
+    let mut l = ledger(10_000, 0);
+    commit_stored(&mut l, 500);
+    l.set_closed("b2", true).unwrap();
+    l.set_withheld("b2", true).unwrap();
+    assert!(matches!(
+        l.reconcile("b2", &amounts(&[("stored", 900)]), T0).unwrap(),
+        Reconcile::Mismatch { .. }
+    ));
+    assert_eq!(
+        l.closure("b2").unwrap(),
+        Closure {
+            mismatch: true,
+            withheld: true,
+            manual: true
+        }
+    );
+    // set_closed(false) no longer reopens a mismatch or a withhold
+    l.set_closed("b2", false).unwrap();
+    assert!(l.is_closed("b2").unwrap());
+    l.set_withheld("b2", false).unwrap();
+    assert!(l.is_closed("b2").unwrap());
+    assert_eq!(
+        l.closure("b2").unwrap(),
+        Closure {
+            mismatch: true,
+            withheld: false,
+            manual: false
+        }
+    );
+    l.reopen_with("b2", &amounts(&[("stored", 900)])).unwrap();
+    assert!(!l.is_closed("b2").unwrap());
+    // the other way round: reopen_with leaves a manual hold
+    l.set_closed("b2", true).unwrap();
+    l.reopen_with("b2", &amounts(&[("stored", 900)])).unwrap();
+    assert!(l.is_closed("b2").unwrap());
+}
+
+#[test]
+fn an_undeclared_dimension_is_rejected_by_reserve() {
+    let mut l = ledger(100, 0);
+    assert_eq!(
+        l.reserve("b2", "radar", "k", &amounts(&[("stord", 1)]), 1, T0, 60),
+        Err(Error::UnknownDimension)
+    );
+}
+
+#[test]
+fn the_same_key_returns_the_same_reservation() {
+    let mut l = ledger(100, 0);
+    let a = grant_key(&mut l, "same", 10);
+    let b = grant_key(&mut l, "same", 10);
+    assert_eq!(a, b);
+    assert_eq!(l.balance("b2", T0).unwrap()["stored"].reserved, 10);
+    assert_eq!(
+        l.reserve(
+            "b2",
+            "radar",
+            "same",
+            &amounts(&[("stored", 11)]),
+            1,
+            T0,
+            60
+        ),
+        Err(Error::KeyConflict)
+    );
+    // after commit the key is free again
+    l.commit(a, &amounts(&[("stored", 10)]), T0).unwrap();
+    assert_ne!(grant_key(&mut l, "same", 10), a);
+}
+
+#[test]
+fn state_saved_before_the_closure_split_still_loads() {
+    let mut l = ledger(100, 0);
+    l.set_closed("b2", true).unwrap();
+    let mut v: serde_json::Value = serde_json::to_value(&l).unwrap();
+    let acc = v["accounts"]["b2"].as_object_mut().unwrap();
+    acc.remove("closed_mismatch");
+    acc.remove("closed_withheld");
+    acc.remove("audit");
+    let back: Ledger = serde_json::from_value(v).unwrap();
+    assert_eq!(
+        back.closure("b2").unwrap(),
+        Closure {
+            mismatch: false,
+            withheld: false,
+            manual: true
+        }
+    );
 }

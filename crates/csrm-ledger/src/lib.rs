@@ -97,6 +97,10 @@ pub enum Error {
     /// `commit` asked for more than was reserved in a dimension.
     OverCommit,
     ReserveAboveLimit,
+    /// An amount names a dimension the account does not declare.
+    UnknownDimension,
+    /// The key already holds a live reservation with other amounts.
+    KeyConflict,
 }
 
 impl std::fmt::Display for Error {
@@ -107,6 +111,8 @@ impl std::fmt::Display for Error {
             Error::WrongHolder => "the account has another holder",
             Error::OverCommit => "commit exceeds the reservation",
             Error::ReserveAboveLimit => "reserve exceeds the limit",
+            Error::UnknownDimension => "the account does not declare this dimension",
+            Error::KeyConflict => "the key holds a live reservation with other amounts",
         };
         f.write_str(s)
     }
@@ -120,6 +126,7 @@ struct Reservation {
     holder: String,
     key: String,
     amounts: Amounts,
+    /// Only used by the eviction plan; it never changes whether a grant is given.
     priority: u8,
     expires_at: i64,
 }
@@ -130,9 +137,48 @@ struct Account {
     committed: BTreeMap<Dim, u64>,
     /// Start (UTC seconds) of the window the `committed` of a windowed dimension belongs to.
     window_start: BTreeMap<Dim, i64>,
+    /// The manual hold (`set_closed`). Serialised under its old name, so older state files load unchanged.
     closed: bool,
+    /// Closed by a reconcile mismatch; cleared only by `reopen_with` / `clear_mismatch`.
+    #[serde(default)]
+    closed_mismatch: bool,
+    /// Closed by the executor withholding grants; cleared only by `set_withheld(false)`.
+    #[serde(default)]
+    closed_withheld: bool,
     evictable: Vec<Evictable>,
+    #[serde(default)]
+    audit: Vec<AuditEntry>,
 }
+
+/// Why admission is closed; each reason is cleared on its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Closure {
+    pub mismatch: bool,
+    pub withheld: bool,
+    pub manual: bool,
+}
+
+/// What an audited entry did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AuditKind {
+    /// Bytes/units freed by a delete (`free`).
+    Free,
+    /// Use charged without a live reservation (`charge`).
+    Charge,
+}
+
+/// One audited change of the committed amounts that did not go through a reservation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditEntry {
+    pub at: i64,
+    pub kind: AuditKind,
+    pub holder: String,
+    pub key: String,
+    pub amounts: Amounts,
+}
+
+/// The audit log of an account keeps this many entries (oldest dropped).
+pub const AUDIT_CAP: usize = 10_000;
 
 /// The ledger. Serialisable as a whole.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -196,7 +242,10 @@ impl Ledger {
                         committed: BTreeMap::new(),
                         window_start: BTreeMap::new(),
                         closed: false,
+                        closed_mismatch: false,
+                        closed_withheld: false,
                         evictable: Vec::new(),
+                        audit: Vec::new(),
                     },
                 );
             }
@@ -259,7 +308,25 @@ impl Ledger {
         if a.config.holder != holder {
             return Err(Error::WrongHolder);
         }
-        if a.closed {
+        if let Some((id, r)) = self
+            .reservations
+            .iter()
+            .find(|(_, r)| r.account == account && r.key == key)
+        {
+            // idempotent: the same key returns the same reservation
+            return if r.amounts == *amounts {
+                Ok(Reserve::Granted {
+                    id: *id,
+                    expires_at: r.expires_at,
+                })
+            } else {
+                Err(Error::KeyConflict)
+            };
+        }
+        if amounts.keys().any(|d| !a.config.dims.contains_key(d)) {
+            return Err(Error::UnknownDimension);
+        }
+        if a.closed || a.closed_mismatch || a.closed_withheld {
             return Ok(Reserve::Refused(Refusal::AdmissionClosed));
         }
         let mut short_by = Amounts::new();
@@ -340,6 +407,103 @@ impl Ledger {
         Ok(())
     }
 
+    fn check_dims(a: &Account, amounts: &Amounts) -> Result<(), Error> {
+        if amounts.keys().any(|d| !a.config.dims.contains_key(d)) {
+            Err(Error::UnknownDimension)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn push_audit(a: &mut Account, e: AuditEntry) {
+        a.audit.push(e);
+        if a.audit.len() > AUDIT_CAP {
+            let drop = a.audit.len() - AUDIT_CAP;
+            a.audit.drain(..drop);
+        }
+    }
+
+    /// Records a delete: lowers the committed amounts (saturating at 0) as an audited entry.
+    /// Only the account's holder may free. Without this a full account never recovers.
+    pub fn free(
+        &mut self,
+        account: &str,
+        holder: &str,
+        key: &str,
+        amounts: &Amounts,
+        now: i64,
+    ) -> Result<(), Error> {
+        self.roll(account, now);
+        let a = self
+            .accounts
+            .get_mut(account)
+            .ok_or(Error::UnknownAccount)?;
+        if a.config.holder != holder {
+            return Err(Error::WrongHolder);
+        }
+        Self::check_dims(a, amounts)?;
+        for (dim, v) in amounts {
+            let c = a.committed.entry(dim.clone()).or_insert(0);
+            *c = c.saturating_sub(*v);
+        }
+        Self::push_audit(
+            a,
+            AuditEntry {
+                at: now,
+                kind: AuditKind::Free,
+                holder: holder.into(),
+                key: key.into(),
+                amounts: amounts.clone(),
+            },
+        );
+        Ok(())
+    }
+
+    /// Records use that happened without a live reservation (a confirmation after the TTL, an object a
+    /// reconcile found). It is a fact, so it is booked even above the ceiling; the next `reserve` then sees it.
+    pub fn charge(
+        &mut self,
+        account: &str,
+        holder: &str,
+        key: &str,
+        amounts: &Amounts,
+        now: i64,
+    ) -> Result<(), Error> {
+        self.roll(account, now);
+        let a = self
+            .accounts
+            .get_mut(account)
+            .ok_or(Error::UnknownAccount)?;
+        if a.config.holder != holder {
+            return Err(Error::WrongHolder);
+        }
+        Self::check_dims(a, amounts)?;
+        for (dim, v) in amounts {
+            let c = a.committed.entry(dim.clone()).or_insert(0);
+            *c = c.saturating_add(*v);
+        }
+        Self::push_audit(
+            a,
+            AuditEntry {
+                at: now,
+                kind: AuditKind::Charge,
+                holder: holder.into(),
+                key: key.into(),
+                amounts: amounts.clone(),
+            },
+        );
+        Ok(())
+    }
+
+    /// The audited `free` / `charge` entries of an account, oldest first.
+    pub fn audit(&self, account: &str) -> Result<&[AuditEntry], Error> {
+        Ok(&self
+            .accounts
+            .get(account)
+            .ok_or(Error::UnknownAccount)?
+            .audit)
+    }
+
     pub fn release(&mut self, id: u64) -> Result<(), Error> {
         self.reservations
             .remove(&id)
@@ -347,15 +511,22 @@ impl Ledger {
             .ok_or(Error::UnknownReservation)
     }
 
-    /// Compares the ledger with an observation of the account. A difference beyond the tolerance closes admission
-    /// and the observation does NOT overwrite the ledger (a human or `reopen_with` decides).
+    /// Compares the ledger with an observation of the account. An observation between `committed` and
+    /// `committed + reserved` is in-flight work and is `Ok`; a difference beyond the tolerance outside that range
+    /// closes admission (reason: mismatch) and the observation does NOT overwrite the ledger (a human or
+    /// `reopen_with` decides).
     pub fn reconcile(
         &mut self,
         account: &str,
         observed: &Amounts,
         now: i64,
     ) -> Result<Reconcile, Error> {
+        self.drop_expired(now);
         self.roll(account, now);
+        let reserved: BTreeMap<Dim, u64> = observed
+            .keys()
+            .map(|d| (d.clone(), self.reserved_sum(account, d)))
+            .collect();
         let a = self
             .accounts
             .get_mut(account)
@@ -363,21 +534,31 @@ impl Ledger {
         let mut delta = BTreeMap::new();
         for (dim, obs) in observed {
             let ours = a.committed.get(dim).copied().unwrap_or(0);
-            let diff = *obs as i64 - ours as i64;
-            let tol = (ours.max(*obs) / 1000) * a.config.tolerance_permille;
-            if diff.unsigned_abs() > tol {
+            let top = ours.saturating_add(reserved.get(dim).copied().unwrap_or(0));
+            let diff = if *obs < ours {
+                *obs as i64 - ours as i64
+            } else if *obs > top {
+                (*obs - top) as i64
+            } else {
+                continue;
+            };
+            // rounded up, so a small account still tolerates one unit
+            let tol = (u128::from(ours.max(*obs)) * u128::from(a.config.tolerance_permille))
+                .div_ceil(1000);
+            if u128::from(diff.unsigned_abs()) > tol {
                 delta.insert(dim.clone(), diff);
             }
         }
         if delta.is_empty() {
             Ok(Reconcile::Ok)
         } else {
-            a.closed = true;
+            a.closed_mismatch = true;
             Ok(Reconcile::Mismatch { delta })
         }
     }
 
-    /// Reopens admission after a mismatch, taking the observation as the new committed value.
+    /// Clears the mismatch closure, taking the observation as the new committed value. A manual hold or
+    /// a withhold stays.
     pub fn reopen_with(&mut self, account: &str, observed: &Amounts) -> Result<(), Error> {
         let a = self
             .accounts
@@ -386,11 +567,20 @@ impl Ledger {
         for (dim, v) in observed {
             a.committed.insert(dim.clone(), *v);
         }
-        a.closed = false;
+        a.closed_mismatch = false;
         Ok(())
     }
 
-    /// Closes or opens admission by hand (the "withhold grants" lever).
+    /// Clears the mismatch closure and keeps the committed values as they are.
+    pub fn clear_mismatch(&mut self, account: &str) -> Result<(), Error> {
+        self.accounts
+            .get_mut(account)
+            .ok_or(Error::UnknownAccount)?
+            .closed_mismatch = false;
+        Ok(())
+    }
+
+    /// The manual hold (closure reason "manual"); it never touches a mismatch or a withhold.
     pub fn set_closed(&mut self, account: &str, closed: bool) -> Result<(), Error> {
         self.accounts
             .get_mut(account)
@@ -399,12 +589,29 @@ impl Ledger {
         Ok(())
     }
 
-    pub fn is_closed(&self, account: &str) -> Result<bool, Error> {
-        Ok(self
-            .accounts
-            .get(account)
+    /// The executor's "withhold grants" lever (closure reason "withheld").
+    pub fn set_withheld(&mut self, account: &str, withheld: bool) -> Result<(), Error> {
+        self.accounts
+            .get_mut(account)
             .ok_or(Error::UnknownAccount)?
-            .closed)
+            .closed_withheld = withheld;
+        Ok(())
+    }
+
+    /// True if any closure reason is active.
+    pub fn is_closed(&self, account: &str) -> Result<bool, Error> {
+        let c = self.closure(account)?;
+        Ok(c.mismatch || c.withheld || c.manual)
+    }
+
+    /// Which reasons keep admission closed.
+    pub fn closure(&self, account: &str) -> Result<Closure, Error> {
+        let a = self.accounts.get(account).ok_or(Error::UnknownAccount)?;
+        Ok(Closure {
+            mismatch: a.closed_mismatch,
+            withheld: a.closed_withheld,
+            manual: a.closed,
+        })
     }
 
     pub fn balance(&mut self, account: &str, now: i64) -> Result<BTreeMap<Dim, Balance>, Error> {
