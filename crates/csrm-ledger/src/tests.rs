@@ -510,7 +510,22 @@ fn an_undeclared_dimension_is_rejected_by_reserve() {
 fn the_same_key_returns_the_same_reservation() {
     let mut l = ledger(100, 0);
     let a = grant_key(&mut l, "same", 10);
-    let b = grant_key(&mut l, "same", 10);
+    // a retry is not a new grant: it is `Existing`, so the holder must not authorise a second write
+    let b = match l
+        .reserve(
+            "b2",
+            "radar",
+            "same",
+            &amounts(&[("stored", 10)]),
+            1,
+            T0,
+            600,
+        )
+        .unwrap()
+    {
+        Reserve::Existing { id, .. } => id,
+        o => panic!("{o:?}"),
+    };
     assert_eq!(a, b);
     assert_eq!(l.balance("b2", T0).unwrap()["stored"].reserved, 10);
     assert_eq!(
@@ -629,4 +644,76 @@ fn a_closed_account_can_still_reserve_its_declared_maintenance_calls() {
             .unwrap(),
         Reserve::Refused(Refusal::OverCallWindow)
     );
+}
+
+#[test]
+fn a_retry_on_a_closed_account_is_refused_not_existing() {
+    let mut l = ledger(1_000, 0);
+    let _ = grant_key(&mut l, "k1", 10);
+    l.set_withheld("b2", true).unwrap();
+    assert_eq!(
+        l.reserve("b2", "radar", "k1", &amounts(&[("stored", 10)]), 1, T0, 600)
+            .unwrap(),
+        Reserve::Refused(Refusal::AdmissionClosed)
+    );
+}
+
+#[test]
+fn an_expired_reservation_is_unsettled_audited_and_still_counts_until_settled() {
+    let mut l = ledger(100, 0);
+    let id = grant(&mut l, 60, T0);
+    // expires at T0 + 600
+    let b = l.balance("b2", T0 + 700).unwrap();
+    assert_eq!(b["stored"].reserved, 0);
+    assert_eq!(b["stored"].unsettled, 60);
+    let u = l.unsettled("b2");
+    assert_eq!(u.len(), 1);
+    assert_eq!(u[0].id, id);
+    assert!(
+        l.audit("b2")
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == AuditKind::Expired)
+    );
+    // it still takes room: 60 unsettled + 50 > 100
+    assert!(matches!(
+        l.reserve(
+            "b2",
+            "radar",
+            "n",
+            &amounts(&[("stored", 50)]),
+            1,
+            T0 + 700,
+            60
+        )
+        .unwrap(),
+        Reserve::NeedsEviction { .. } | Reserve::Refused(_)
+    ));
+    // an observation that includes the landed write is in-flight, not a mismatch
+    assert_eq!(
+        l.reconcile("b2", &amounts(&[("stored", 60)]), T0 + 700)
+            .unwrap(),
+        Reconcile::Ok
+    );
+    // the write landed: charge it
+    l.settle(id, Settle::Charged(amounts(&[("stored", 55)])), T0 + 700)
+        .unwrap();
+    let b = l.balance("b2", T0 + 700).unwrap();
+    assert_eq!(b["stored"].committed, 55);
+    assert_eq!(b["stored"].unsettled, 0);
+    assert!(l.unsettled("b2").is_empty());
+    assert_eq!(
+        l.settle(id, Settle::Void, T0 + 700),
+        Err(Error::UnknownReservation)
+    );
+}
+
+#[test]
+fn a_void_settle_frees_the_room_again() {
+    let mut l = ledger(100, 0);
+    let id = grant(&mut l, 60, T0);
+    assert_eq!(l.balance("b2", T0 + 700).unwrap()["stored"].unsettled, 60);
+    l.settle(id, Settle::Void, T0 + 700).unwrap();
+    assert_eq!(l.balance("b2", T0 + 700).unwrap()["stored"].unsettled, 0);
+    assert_eq!(l.balance("b2", T0 + 700).unwrap()["stored"].committed, 0);
 }

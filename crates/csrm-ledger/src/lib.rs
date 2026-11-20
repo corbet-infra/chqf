@@ -68,6 +68,12 @@ pub enum Reserve {
         id: u64,
         expires_at: i64,
     },
+    /// The key already holds a live reservation (an idempotent retry). It authorises nothing new: the holder
+    /// must not start a second write for it.
+    Existing {
+        id: u64,
+        expires_at: i64,
+    },
     NeedsEviction {
         short_by: Amounts,
         plan: Vec<String>,
@@ -87,6 +93,8 @@ pub struct Balance {
     pub ceiling: u64,
     pub committed: u64,
     pub reserved: u64,
+    /// Expired reservations whose write may have landed; counted against the ceiling until `settle`.
+    pub unsettled: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,6 +175,25 @@ pub struct Closure {
     pub manual: bool,
 }
 
+/// How an unsettled (expired) reservation turned out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Settle {
+    /// The write landed: book these amounts as committed.
+    Charged(Amounts),
+    /// The write did not happen: forget the reservation.
+    Void,
+}
+
+/// An expired reservation whose outcome is not yet known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unsettled {
+    pub id: u64,
+    pub account: String,
+    pub key: String,
+    pub amounts: Amounts,
+    pub expired_at: i64,
+}
+
 /// What an audited entry did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuditKind {
@@ -174,6 +201,8 @@ pub enum AuditKind {
     Free,
     /// Use charged without a live reservation (`charge`).
     Charge,
+    /// A reservation expired unsettled (kept in `unsettled` until `settle`).
+    Expired,
 }
 
 /// One audited change of the committed amounts that did not go through a reservation.
@@ -194,6 +223,9 @@ pub const AUDIT_CAP: usize = 10_000;
 pub struct Ledger {
     accounts: BTreeMap<String, Account>,
     reservations: BTreeMap<u64, Reservation>,
+    /// Reservations that expired unsettled: the write behind them may have landed.
+    #[serde(default)]
+    unsettled: BTreeMap<u64, Reservation>,
     next_id: u64,
 }
 
@@ -289,8 +321,70 @@ impl Ledger {
         }
     }
 
+    /// Moves expired reservations to `unsettled` with an audit entry: the write behind one may have landed, so its
+    /// amounts keep counting against the ceiling until `settle` resolves it.
     fn drop_expired(&mut self, now: i64) {
-        self.reservations.retain(|_, r| r.expires_at > now);
+        let expired: Vec<u64> = self
+            .reservations
+            .iter()
+            .filter(|(_, r)| r.expires_at <= now)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in expired {
+            if let Some(r) = self.reservations.remove(&id) {
+                if let Some(a) = self.accounts.get_mut(&r.account) {
+                    Self::push_audit(
+                        a,
+                        AuditEntry {
+                            at: now,
+                            kind: AuditKind::Expired,
+                            holder: r.holder.clone(),
+                            key: r.key.clone(),
+                            amounts: r.amounts.clone(),
+                        },
+                    );
+                }
+                self.unsettled.insert(id, r);
+            }
+        }
+    }
+
+    fn unsettled_sum(&self, account: &str, dim: &str) -> u64 {
+        self.unsettled
+            .values()
+            .filter(|r| r.account == account)
+            .map(|r| r.amounts.get(dim).copied().unwrap_or(0))
+            .sum()
+    }
+
+    /// Expired reservations of an account whose outcome is unknown, oldest id first.
+    pub fn unsettled(&self, account: &str) -> Vec<Unsettled> {
+        self.unsettled
+            .iter()
+            .filter(|(_, r)| r.account == account)
+            .map(|(id, r)| Unsettled {
+                id: *id,
+                account: r.account.clone(),
+                key: r.key.clone(),
+                amounts: r.amounts.clone(),
+                expired_at: r.expires_at,
+            })
+            .collect()
+    }
+
+    /// Resolves an unsettled reservation: `Charged(actual)` books what landed (like `charge`), `Void` forgets it.
+    pub fn settle(&mut self, id: u64, outcome: Settle, now: i64) -> Result<(), Error> {
+        self.drop_expired(now);
+        let r = self
+            .unsettled
+            .get(&id)
+            .ok_or(Error::UnknownReservation)?
+            .clone();
+        if let Settle::Charged(actual) = outcome {
+            self.charge(&r.account, &r.holder, &r.key, &actual, now)?;
+        }
+        self.unsettled.remove(&id);
+        Ok(())
     }
 
     fn reserved_sum(&self, account: &str, dim: &str) -> u64 {
@@ -394,6 +488,12 @@ impl Ledger {
         if a.config.holder != holder {
             return Err(Error::WrongHolder);
         }
+        if amounts.keys().any(|d| !a.config.dims.contains_key(d)) {
+            return Err(Error::UnknownDimension);
+        }
+        if !maintenance && (a.closed || a.closed_mismatch || a.closed_withheld) {
+            return Ok(Reserve::Refused(Refusal::AdmissionClosed));
+        }
         if let Some((id, r)) = self
             .reservations
             .iter()
@@ -401,19 +501,13 @@ impl Ledger {
         {
             // idempotent: the same key returns the same reservation
             return if r.amounts == *amounts {
-                Ok(Reserve::Granted {
+                Ok(Reserve::Existing {
                     id: *id,
                     expires_at: r.expires_at,
                 })
             } else {
                 Err(Error::KeyConflict)
             };
-        }
-        if amounts.keys().any(|d| !a.config.dims.contains_key(d)) {
-            return Err(Error::UnknownDimension);
-        }
-        if !maintenance && (a.closed || a.closed_mismatch || a.closed_withheld) {
-            return Ok(Reserve::Refused(Refusal::AdmissionClosed));
         }
         let mut short_by = Amounts::new();
         for (dim, want) in amounts {
@@ -423,7 +517,9 @@ impl Ledger {
             if *want > cfg.ceiling() {
                 return Ok(Reserve::Refused(Refusal::LargerThanBox));
             }
-            let used = a.committed.get(dim).copied().unwrap_or(0) + self.reserved_sum(account, dim);
+            let used = a.committed.get(dim).copied().unwrap_or(0)
+                + self.reserved_sum(account, dim)
+                + self.unsettled_sum(account, dim);
             if used + want > cfg.ceiling() {
                 let short = used + want - cfg.ceiling();
                 if cfg.window != Window::Total {
@@ -615,7 +711,12 @@ impl Ledger {
         self.roll(account, now);
         let reserved: BTreeMap<Dim, u64> = observed
             .keys()
-            .map(|d| (d.clone(), self.reserved_sum(account, d)))
+            .map(|d| {
+                (
+                    d.clone(),
+                    self.reserved_sum(account, d) + self.unsettled_sum(account, d),
+                )
+            })
             .collect();
         let a = self
             .accounts
@@ -719,6 +820,7 @@ impl Ledger {
                         ceiling: cfg.ceiling(),
                         committed: a.committed.get(dim).copied().unwrap_or(0),
                         reserved: self.reserved_sum(account, dim),
+                        unsettled: self.unsettled_sum(account, dim),
                     },
                 )
             })
