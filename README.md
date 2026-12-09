@@ -20,12 +20,6 @@ Judging a gateway by its outcome (root ListBuckets, a HeadBucket per owner, buck
 `swfs-tool verify-s3`. It is generic and stays in the `swfs-tool` crate of [cswd](https://git.corbet.ch/corbet-infra/cswd)
 (`tools/swfs-tool/src/verify_s3.rs`), because it shares the S3 signing code with the SeaweedFS roll gate.
 
-## Design direction
-
-Design decisions for the system this repository is part of.
-
-- nixs3 deploys S3 gateways and mounts; cvgw, crfs, cswd and cjfs hold the code.
-
 ## License
 
 LGPL-3.0-or-later, see `LICENSE` and `COPYING`.
