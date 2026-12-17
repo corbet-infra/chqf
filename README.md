@@ -1,3 +1,50 @@
 # chqf
 
-Files and storage: tools for pools, file systems and object stores.
+Files and storage: the tools that shape pools, file systems and object stores. This repository is the
+letter `f` of the `chq` family (the machines and what runs them). It holds several packages; each keeps
+its own directory, its own licence files and its own manifest.
+
+| Package | Kind | What | Where | Consumer |
+|---|---|---|---|---|
+| `czfs` | Rust crate: library and command | Converges the shape of ZFS datasets and the ownership of their files, resets instance disks and checks a partition layout read-only. A pass only prints a plan; it acts only with `--apply`. Ships helper scripts for scheduled snapshots, pool scrub health and per-group views | [`czfs/`](czfs/) (`src/`, `contrib/`, [`docs/`](czfs/docs/)) | the infrastructure repository reads the helper scripts of `contrib/` as files at a version tag |
+| `crfs` | Ansible collection `corbet.crfs` | RustFS (an S3-compatible, erasure-coded object store) as rootless `systemd --user` units on unprivileged accounts, with a TLS leaf per node, bucket and user setup, and an account quota watch | [`crfs/`](crfs/) (`roles/`, `playbooks/`, `scripts/`, `tests/`) | the infrastructure repository's playbooks, installed as a git collection pinned by commit |
+| `cswd` | Ansible collection `corbet.cswd`, with the Rust command `swfs-tool` | SeaweedFS as rootless `systemd --user` units with mutual TLS on unprivileged accounts, a filer watchdog and a health report per box. `swfs-tool` runs the rolling apply and judges an S3 gateway by outcome | [`cswd/`](cswd/) (`roles/`, `playbooks/`, `tools/swfs-tool/`, `patches/`) | the infrastructure repository's playbooks (git collection pinned by commit); `swfs-tool` and the patched SeaweedFS archive as release files (version and checksum) |
+
+## History
+
+Every package was imported with its complete history from its former repository (`czfs`, `crfs`, `cswd`).
+The original commits are in this repository with their original hashes and signatures; one commit per
+package then moves the whole tree into the package's directory without changing a byte of content. Use
+`git blame` for the origin of a line. `git log --follow -- <package>/<file>` also works across the move,
+but it searches every package's old history for a file of that name, so start it at the package's own
+move commit (`git log --follow <move commit> -- <package>/<file>`) for a file such as `README.md`.
+
+The old tags are carried with the package name in front: `czfs-v0.1.0`, `cswd-v0.1.0`, `cswd-v0.2.0`.
+
+## Checks and releases
+
+`.ci/ccid.toml` declares every check of every package (rendered with `ccid render`; the generated files
+are never edited by hand):
+
+| Package | Checks |
+|---|---|
+| `czfs` | `cargo fmt`, `cargo test` and `cargo clippy` of the crate; the test scripts of `contrib/` (stand-ins for `zfs` and `curl`; no pool needed) |
+| `crfs` | the two fixture tests (`tests/fixture/`) |
+| `cswd` | the tests of the `swfs-tool` crate (a fake S3 and a fake runner; no network) and the Python unit tests of the helper scripts |
+
+Only `cswd` has a release. It is built when it is dispatched, never on a commit: `swfs-tool` as one
+static x86_64 Linux binary and the SeaweedFS archive with our patches, plus `SHA256SUMS`. A release is
+tagged `cswd-v<version>`, the version being the one in `cswd/tools/swfs-tool/Cargo.toml`. The collections
+are not published to a registry; they are installed from a git commit:
+
+```sh
+ansible-galaxy collection install 'git+https://git.corbet.ch/corbet-infra/chqf.git#/crfs/'
+ansible-galaxy collection install 'git+https://git.corbet.ch/corbet-infra/chqf.git#/cswd/'
+```
+
+## Licences
+
+The packages do not share one licence, so there is no licence file at the root. Each package states its
+terms in its own directory: `czfs/` is LGPL-3.0-only with the LGPL-3.0 linking exception (`LICENSE`,
+`LICENSE.md`, `LICENSES/`); `crfs/` and `cswd/` are LGPL-3.0-or-later (`LICENSE`, with the GPL text in
+`COPYING`).
