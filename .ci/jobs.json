@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "generator": "ccid render v1",
+  "tool_revision": "",
+  "manifest_sha256": "c5cd1ad3686b0ef9ba674f42382529513dcaaffde7b6eeea0c4d232751e71b88",
+  "jobs": {
+    "release-cswd": {
+      "job": "release-cswd",
+      "scheduler": "forgejo",
+      "checks": [
+        "cswd-release-build"
+      ],
+      "workflow": "release-cswd",
+      "command": [
+        "ccid:release-build"
+      ],
+      "runs_on": "linux",
+      "events": [
+        "manual"
+      ]
+    },
+    "release-cswd-promote": {
+      "job": "release-cswd-promote",
+      "scheduler": "forgejo",
+      "checks": [],
+      "workflow": "release-cswd",
+      "command": [
+        "ccid:release-promote"
+      ],
+      "runs_on": "linux",
+      "events": [
+        "manual"
+      ]
+    },
+    "verify": {
+      "job": "verify",
+      "scheduler": "forgejo",
+      "checks": [
+        "czfs-rust",
+        "czfs-contrib",
+        "crfs-fixtures",
+        "cswd-test",
+        "cswd-unit",
+        "portable-paths"
+      ],
+      "workflow": "ci",
+      "command": [
+        "ccid:run-declared-checks"
+      ],
+      "runs_on": "linux",
+      "archive_inputs": true
+    }
+  }
+}

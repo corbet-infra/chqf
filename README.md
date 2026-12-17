@@ -1,5 +1,9 @@
 # chqf
 
+<!-- ccid:security:begin (rendered by ccid render; do not edit by hand) -->
+**Security and dependencies:** watched by Renovate (with OSV vulnerability alerts); an update is merged only when its tests pass. See the [security policy](SECURITY.md).
+<!-- ccid:security:end -->
+
 Files and storage: the tools that shape pools, file systems and object stores. This repository is the
 letter `f` of the `chq` family (the machines and what runs them). It holds several packages; each keeps
 its own directory, its own licence files and its own manifest.
