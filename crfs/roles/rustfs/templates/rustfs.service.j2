@@ -1,0 +1,39 @@
+{# SPDX-License-Identifier: LGPL-3.0-or-later #}
+[Unit]
+Description=RustFS S3 node ({{ inventory_hostname }})
+
+[Service]
+Type=notify
+NotifyAccess=main
+EnvironmentFile={{ rustfs_server_envfile }}
+{% if rustfs_hostwatch %}
+# start gate of crfs-hostwatch: no start while the node is fenced (the disk is still saturated); systemd retries after RestartSec
+ExecStartPre=/usr/bin/python3 {{ rustfs_hostwatch_script }} --gate --fence-file {{ rustfs_hostwatch_fence_file }}
+{% endif %}
+{% if rustfs_binary_in_ram %}
+# The binary runs from the account's private tmpfs (see rustfs_binary_in_ram); install replaces the file, so a stale copy is never kept.
+ExecStartPre=/usr/bin/install -D -m 0700 {{ rustfs_bin_dir }}/rustfs/{{ rustfs_member }} {{ rustfs_ram_dir }}/{{ rustfs_member }}
+ExecStartPre=/usr/bin/sha256sum --quiet -c {{ rustfs_etc_dir }}/{{ rustfs_member }}.sha256
+ExecStart={{ rustfs_ram_dir }}/{{ rustfs_member }}
+{% else %}
+ExecStart={{ rustfs_bin_dir }}/rustfs/{{ rustfs_member }}
+{% endif %}
+Restart=always
+RestartSec=10
+TimeoutStopSec=30
+# READY is only sent when the node has formed quorum with its peers; a first bring-up needs the others to be started too.
+TimeoutStartSec={{ rustfs_start_timeout }}
+{% if rustfs_log_file %}
+StandardOutput=append:{{ rustfs_log_file }}
+StandardError=inherit
+{% endif %}
+LimitNOFILE=65536
+UMask=0077
+# cgroup v1 on the host: MemoryHigh/MemoryMax of a user unit are not enforced. The account as a whole is capped
+# (about 1250 MiB including page cache); under pressure the kernel may kill any process of the account, so the
+# S3 node is the preferred victim before the quota watch.
+OOMScoreAdjust=300
+Nice=5
+
+[Install]
+WantedBy=default.target
