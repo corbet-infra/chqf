@@ -1,0 +1,25 @@
+[Unit]
+Description=SeaweedFS master ({{ inventory_hostname }})
+
+[Service]
+Type=simple
+Environment=HOME={{ ansible_facts['user_dir'] }}
+Environment=GOMEMLIMIT={{ seaweed_gomemlimit_master }}
+{% if seaweed_disable_thp | bool %}Environment=GODEBUG=disablethp=1
+{% endif %}{% if seaweed_limitdata_master | string | length > 0 %}LimitDATA={{ seaweed_limitdata_master }}
+{% endif %}# every goroutine in a crash dump: the guard's SIGQUIT of a hung master (swfs-master-guard) must leave the stacks that show where it hung (the Go default prints one goroutine)
+Environment=GOTRACEBACK=all
+ExecStart={{ seaweed_bin_dir }}/weed-{{ seaweed_version }}/weed -logtostderr master -telemetry=false \
+  -ip={{ seaweed_public_ip }} -ip.bind=0.0.0.0 -port={{ seaweed_master_http_port }} -port.grpc={{ seaweed_master_grpc_port }} \
+  -mdir={{ seaweed_base_dir }}/data/seaweed-master -volumeSizeLimitMB={{ seaweed_volume_size_limit_mb }} \
+  -whiteList={{ seaweed_master_whitelist }} -defaultReplication={{ seaweed_default_replication }} -garbageThreshold=0.3 -volumePreallocate=false \
+  {{ ('-peers=' ~ seaweed_master_peers) if seaweed_master_peers else '' }}{{ (' -electionTimeout=' ~ seaweed_master_election_timeout) if seaweed_master_election_timeout else '' }}
+Restart=always
+RestartSec=10
+UMask=0077
+StandardError=append:{{ seaweed_log_dir }}/master.log
+OOMScoreAdjust={{ seaweed_oom_master }}
+Nice=5
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,259 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+---
+# `weed volume` on one box. Packed volume files: a box holds a few hundred files however many objects it stores, which is the point
+# against the provider's file quota (soft limit 500 files per GiB, every file counts). The master, the filer and the S3 gateway run
+# elsewhere; this role only installs and configures the volume server and does not start it (seaweedfs_volume_start does).
+seaweed_version: "4.51"
+seaweed_download_url: "https://github.com/seaweedfs/seaweedfs/releases/download/{{ seaweed_version }}/linux_amd64.tar.gz"
+seaweed_sha256: "c03be37416a8ee672c77766e20b22a4e1430744c3af2668599a4b6eeaec14cee"
+seaweed_base_dir: "{{ ansible_facts['user_dir'] }}/cold"
+seaweed_bin_dir: "{{ seaweed_base_dir }}/bin"
+seaweed_data_dir: "{{ seaweed_base_dir }}/data/seaweed"
+seaweed_log_dir: "{{ seaweed_base_dir }}/log"
+seaweed_tls_dir: "{{ seaweed_base_dir }}/tls"             # key.pem, cert.pem, ca.pem (issued by the cpmd tls role)
+
+# Ports must be ones the provider assigned to the account (facts: ports.assigned_files); nothing else is reachable.
+seaweed_http_port: 0                                     # HTTPS of the volume server: a port the provider assigned to the account; 0 stops the play
+seaweed_grpc_port: 0                                     # host variable, an unused assigned port; 0 stops the play
+seaweed_public_ip: "{{ ansible_host }}"
+seaweed_master: ""                                       # host:httpPort of the master; its gRPC port is httpPort + 10000
+seaweed_data_center: dc1
+seaweed_rack: "{{ inventory_hostname }}"                 # one rack per box: replication 010 = two copies on different racks
+seaweed_max_volumes: 40
+seaweed_min_free_space: 5GiB
+seaweed_index: memory                                    # one .idx file per volume (leveldb would add a directory of files each)
+seaweed_compaction_mbps: 10
+seaweed_idle_timeout: 60
+seaweed_tls_names: ["{{ cpmd_label | default(inventory_hostname) }}", localhost]   # add the public names of the box
+seaweed_ca_cert_file: ""                                 # path of the CA certificate on the controller; required
+seaweed_ca_key_sops_file: ""                             # sops file holding the CA key; required
+seaweed_ca_key_sops_key: ca_key
+seaweed_leaf_days: 825
+seaweed_tls_ips: ["{{ ansible_host }}", "127.0.0.1"]
+seaweedfs_volume_start: false
+
+# Optional master on this box (a single master for a trial; production wants a raft of three on three boxes). Two more assigned ports.
+seaweed_master_enable: false
+seaweed_master_http_port: 0
+seaweed_master_grpc_port: 0
+seaweed_inventory_group: swfs       # group whose members may use the master HTTP admin API (whiteList)
+# Raft election timeout of the masters (weed default 10 s; followers wait a random 1-2x of it before they stand for election). On shared hosts a stalled
+# fsync or a CPU-starved process costs seconds; a follower that misses the leader's heartbeats for 10 s starts an election with a higher term and the healthy
+# leader steps down (no pre-vote), and every step-down unregisters the volume servers that were on the old leader's streams. "" keeps the weed default.
+seaweed_master_election_timeout: ""
+# Master HTTP admin handlers (/col/delete, /vol/grow, /vol/vacuum, /dir/assign, /dir/status ...) are open to everyone unless -whiteList is set.
+# Everything else (volume, filer, S3, health) is mTLS or signed; the cluster itself talks gRPC to the masters.
+seaweed_master_whitelist: "{{ (groups[seaweed_inventory_group] | map('extract', hostvars, 'ansible_host') | list + ['127.0.0.1']) | join(',') }}"
+seaweed_jwt_sops_file: ""           # NOTE: a change of the JWT key must reach master AND volume on ALL boxes within minutes (-e service_serial=7 or back-to-back); while keys
+# differ, writes fail. sops file with the volume-write JWT signing key; empty = no JWT (volume writes then rely on mTLS only)
+seaweed_jwt_sops_key: jwt_signing_key
+seaweed_master_peers: ""            # empty = single master
+seaweed_volume_size_limit_mb: 1024
+seaweed_default_replication: "010"  # two copies on different racks
+
+# Master maintenance script and cadence (default: no EC). An erasure coding setup overrides seaweed_master_scripts.
+seaweed_master_sleep_minutes: 17
+# ADD-ONLY by default (2026-11-18, owner: deletions are human-gated): volume.balance (copy then delete the source) and volume.deleteEmpty are not run, and volume.fix.replication
+# runs with -doDelete=false (it adds missing replicas, it never purges the "oldest" copy of an over-replicated volume: on 2026-11-13 06:41 that rule deleted the longer copy of volume 546).
+seaweed_master_scripts: |
+  lock
+  volume.fix.replication -apply -doDelete=false
+  s3.clean.uploads -timeAgo=24h
+  unlock
+
+# Optional filer with its S3 gateway on this box (for example three filers with local leveldb2 stores that aggregate each other's metadata).
+seaweed_filer_enable: false
+seaweed_filer_http_port: 0
+seaweed_filer_grpc_port: 0
+seaweed_s3_https_port: 0
+seaweed_s3_grpc_port: 0
+seaweed_s3_sops_file: ""            # sops file with the S3 identity
+seaweed_s3_access_sops_key: ""
+seaweed_s3_secret_sops_key: ""
+# Optional second identity `backup` (actions Read and List only: it can neither write nor delete): for the nightly pull of a backup host.
+seaweed_s3_backup_sops_file: ""
+seaweed_s3_backup_access_sops_key: access_key
+seaweed_s3_backup_secret_sops_key: secret_key
+
+# Memory caps and OOM order on a box that runs everything (cgroup v1: no enforced MemoryMax in user units). Kill order: S3 gateway, filer, volume, master last.
+seaweed_filer_block_cache_mb: 4
+seaweed_filer_write_buffer_mb: 4
+# One S3 identity per application bucket, scoped to that bucket only (Read, Write, List on it): a list of
+#   {name, bucket, sops_file, access_sops_key, secret_sops_key}; the secrets come from sops on the controller.
+seaweed_s3_app_identities: []
+# Owner of the application buckets the role creates: the admin identity of s3.json (the first one, `jfs`).
+seaweed_s3_bucket_owner: jfs
+seaweed_s3_cache_mb: 0
+seaweed_s3_reader_cache_mb: 8
+seaweed_s3_upload_limit_mb: 32
+seaweed_s3_upload_files: 2
+# Volume server in-flight request budgets in MiB (0 = weed default, 256 each). Lowered on boxes where the whole account has 1.25 GiB.
+seaweed_volume_upload_limit_mb: 0
+seaweed_volume_download_limit_mb: 0
+seaweed_oom_s3: 900
+seaweed_oom_filer: 600
+seaweed_oom_volume: 300
+seaweed_oom_master: 0
+# Go soft memory limits (GOMEMLIMIT): the runtime garbage-collects harder instead of growing past them (cgroup v1 has no enforced limit for user units)
+seaweed_gomemlimit_s3: 250MiB
+seaweed_gomemlimit_filer: 300MiB
+seaweed_gomemlimit_volume: 250MiB
+seaweed_gomemlimit_master: 120MiB
+
+# swfs-filerwatch (self-fence of a filer that is cut off from most peers). Off by default.
+seaweed_filerwatch_enable: false
+seaweed_filerwatch_mode: observe     # observe = log WOULD FENCE/UNFENCE only; enforce = stop and start the units
+seaweed_filerwatch_interval: 10
+seaweed_filerwatch_fence_seconds: 60
+seaweed_filerwatch_unfence_seconds: 300
+# comma separated host:grpcport of ALL filers and of the masters (set in the group, built from the hosts' variables)
+seaweed_filerwatch_filers: ""
+seaweed_filerwatch_masters: ""
+
+# swfs-health (gatus polls GET http://<box>:<port>/health.json). The cluster-wide checks run only where seaweed_health_cluster is true.
+seaweed_health_enable: false
+seaweed_health_port: 0
+seaweed_health_cluster: false
+seaweed_health_peer_s3: ""      # comma separated https://host:port of every filer's S3 gateway
+seaweed_health_marker: true     # false: no marker object is written (no bucket `health`): filer lag and the write time are unknown
+
+# swfs-maint (box-local EC scrub and cleanup, files/swfs-maint.sh): a systemd user timer on the box, no ssh, no outside driver. One box
+# per night: the group sets seaweed_maint_index (0..boxes-1) and the timer fires on the weekday of that index (index 0 = Tuesday 02:00 ... index 6 = Monday 02:00,
+# the night of Monday evening to Tuesday as before). Dry-run unless seaweed_maint_apply.
+seaweed_maint_enable: false
+seaweed_maint_apply: false
+seaweed_maint_index: -1
+seaweed_maint_boxes: 7
+seaweed_maint_threshold: 0.3
+seaweed_maint_masters: "{{ seaweed_master }}"
+seaweed_maint_time: "02:00:00"
+
+# swfs-master-guard (2026-11-13): a master that is `active` for systemd and silent on /cluster/status is restarted by its own box (files/swfs-master-guard.py:
+# SIGQUIT so the goroutine dump reaches master.log, then Restart=always). The master that hung on 2026-11-12 pinned all volume servers for ten hours. Acts only
+# while enough OTHER masters answer (len//2 + 2, so a quorum is left and one more may be down), at most seaweed_master_guard_max_restarts per 24 h, one per cooldown.
+seaweed_master_guard_enable: false
+seaweed_master_guard_act: true            # false = log the decision, restart nothing
+seaweed_master_guard_down_s: 180          # silence before it may act
+seaweed_master_guard_stagger_s: 20        # plus this per index in the master list
+seaweed_master_guard_cooldown_s: 1800
+seaweed_master_guard_max_restarts: 3
+
+# swfs-docker-guard: the provider's root cron starts rootless Docker in the account (dockerEnabled=true, 27-103 MiB of the 1250 MiB limit). A user path unit
+# (inotify on the runtime files, no polling) starts a one-shot that stops exactly that uid's Docker process tree. Nothing of the provider's install is touched.
+# act=false only logs what it would stop (OBSERVE). The provider's 5-minute cron starts Docker again until the account setting is switched off.
+seaweed_docker_guard_enable: false
+seaweed_docker_guard_act: false
+
+# Hard cap on the data segment of each weed process (RLIMIT_DATA via LimitDATA=, unprivileged, no cgroup needed). It is a RUNAWAY STOP, never an RSS cap: a Go process
+# reserves 2.3-3x its resident size in VmData (cld-6, 2026-11-17: master 101/36, volume 344/100, filer 473/190, s3 183/75 MiB VmData/RSS). When the limit is hit the Go runtime
+# aborts and systemd restarts the unit. Empty = no limit. Values are measured VmData + 20-25 %.
+seaweed_limitdata_master: ""
+seaweed_limitdata_volume: ""
+seaweed_limitdata_filer: ""
+seaweed_limitdata_s3: ""
+
+# The ONE declared RAM budget per unit (MiB), read by swfs-health (swfs_health_unit_rss_mib / _budget_mib) and nothing else decides it. Aim of the account: ram_ws never above 900 MiB.
+seaweed_unit_budgets_mib:
+  # CHARGED terms (anon + file pages the account pays for, 2026-11-18, owner: charged usage incl. page cache never above 999, aim 900). The four weed processes share one binary, so their
+  # lines are anonymous memory only and the shared text is its own line (weed-binary): the budgets add up. Maxima seen over the seven boxes under the jfs-a drain, rounded up.
+  weed-master: 70        # anon 27-59
+  weed-volume: 90        # anon 35-65 (compaction/EC passes were seen at ~110)
+  weed-filer: 280        # anon 176-259; the filer's heap is ~220 MB live, GOMEMLIMIT 300MiB must stay above it
+  weed-s3: 100           # anon 42-91
+  weed-binary: 110       # resident text of the weed binary (one copy), 80-120
+  otelcol: 45            # anon 24-31 + file 8-16 (o11y may slim it)
+  node_exporter: 32      # anon 8-22 + file 3-7 charged: 12.6-24.7 MiB on the seven today, o11y saw 28.3 on cld-1; its own GOMEMLIMIT is 40MiB, the lines is ceiling of the measured maximum + ~10 %
+  swfs-health: 50        # the swfs-* python daemons together: anon 16-23 + file 18-24
+  radar: 20              # tree + spool, per jc-intake
+  panel: 90              # the provider's lighttpd + php-cgi: NOT ours, restarted every minute by the provider's root cron (checkLighttpdInstances.php); measured 8-82 MiB, listed so it is visible
+  docker: 0              # the provider's rootless Docker: stopped by swfs-docker-guard
+  # Sum of the lines = 880 (incl. the provider's panel). It is a ceiling, not a forecast: the medians add up to ~600; the owner's line is on charged usage, which also carries
+  # kernel memory (25-130) and the page-cache floor, see cold-tier-seaweedfs.md.
+seaweed_unit_budgets_file: "{{ seaweed_base_dir }}/etc/unit-budgets.json"
+
+# The provider's rootless Docker: besides stopping it (swfs-docker-guard), make dockerd refuse to start at all by putting a text line (invalid JSON) into the account's own
+# ~/.config/docker/daemon.json, so a cron start fails at config parse in milliseconds. The provider's original is kept next to it as daemon.json.provider. Off by default.
+seaweed_docker_neutralize_daemon_json: false
+
+# Measurement only: GODEBUG=gctrace=1 makes the filer log one line per garbage collection to its journal (with the GC's share of CPU), to see whether a low GOMEMLIMIT makes the GC run
+# nonstop. Off by default; remove after the canary.
+seaweed_filer_gctrace: false
+
+# Retired files of our own in {{ seaweed_bin_dir }}: exact paths only, no globs, no directory trees. Each is removed (state: absent) and its directory removed with rmdir (only if empty).
+# Kept on purpose: the previous weed version (weed-4.51-cw1) as the roll-back.
+seaweed_retired_files:
+  - path: "{{ seaweed_bin_dir }}/weed-4.51/weed"                         # the first weed install of 2026-10-26 (146 MB); superseded by 4.51-cw1/-cw2, its pages also sat in the page cache
+    dir: "{{ seaweed_bin_dir }}/weed-4.51"
+  - path: "{{ seaweed_bin_dir }}/rustfs-1.0.3/rustfs"                    # RustFS binary of the retired object store (the cluster runs SeaweedFS since 2026-10-27)
+    dir: "{{ seaweed_bin_dir }}/rustfs-1.0.3"
+  - path: "{{ seaweed_bin_dir }}/rustfs"                                 # symlink to rustfs-1.0.3
+  - path: "{{ seaweed_bin_dir }}/crfs-agent"                             # RustFS-era quota/hostwatch agent; its timer and units are gone (seed 2026-11-18, cld boxes never ran them)
+  - path: "{{ seaweed_bin_dir }}/__pycache__/swfs-master-guard.cpython-311.pyc"   # byte-code left by an import of the script; nothing imports it
+    dir: "{{ seaweed_bin_dir }}/__pycache__"
+  - path: "{{ seaweed_bin_dir }}/__pycache__/swfs-health.cpython-311.pyc"          # same
+    dir: "{{ seaweed_bin_dir }}/__pycache__"
+  - path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/swfs-ec-maint.timer"     # old EC maintenance timer (Thu 02:00 Berlin, dry run, never ran); 491c15d1 moved the work to swfs-maint
+  - path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/crfs-quota.timer"        # RustFS-era quota timer (every 5 min), its agent crfs-agent is gone; swfs-health reports the quota from ~/.quota now
+  - path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/crfs-quota.service"      # its service
+  - path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/rustfs.service"          # the RustFS unit (inactive, disabled everywhere)
+  - path: "{{ seaweed_base_dir }}/etc/rustfs.env"                        # RustFS-era environment file (2026-10-25); nothing reads it since the move to SeaweedFS
+  - path: "{{ seaweed_base_dir }}/etc/s3-ops.env"                        # RustFS-era ops credentials stub; nothing reads it
+  - path: "{{ seaweed_base_dir }}/tls-rustfs/ca.crt"                     # RustFS-era copies of the cluster certificate files (identical to tls/); no unit refers to them
+    dir: "{{ seaweed_base_dir }}/tls-rustfs"
+  - path: "{{ seaweed_base_dir }}/tls-rustfs/rustfs_cert.pem"
+    dir: "{{ seaweed_base_dir }}/tls-rustfs"
+  - path: "{{ seaweed_base_dir }}/tls-rustfs/rustfs_key.pem"
+    dir: "{{ seaweed_base_dir }}/tls-rustfs"
+  - path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/swfs-ec-maint.service"   # its service (scrub + cleanup --threshold 0.3 without --apply)
+  - path: "{{ seaweed_bin_dir }}/swfs-ec-maintain.sh"                                    # its script (7,761 bytes, 2026-11-04); the role no longer ships it
+  - path: "{{ ansible_facts['user_dir'] }}/.seaweedfs/ec-maint.env"                      # its configuration (written with the script, no secret)
+
+# Transparent hugepages: the host runs THP enabled=always and the Go heaps of the weed units sit in hugepages (rss_huge 188-428 MiB of 415-545 MiB rss on cld-0/1/5, 2026-11-18).
+# GODEBUG=disablethp=1 (Go 1.26.8 in weed 4.51) keeps the heap out of them. Off by default; a canary on cld-6 first.
+seaweed_disable_thp: false
+
+# Cache governor inside swfs-health (no daemon of its own): while the account's charged usage (memory.usage_in_bytes, page cache included) is above HIGH MiB, drop the clean page cache of
+# volume files (.dat/.idx/.ecNN/.ecx/.ecj in seaweed_data_dir only; posix_fadvise DONTNEED, coldest first, never a file changed in the last min_age seconds) until usage is below LOW.
+# Owner's line: 999 MiB charged, aim 900. 0 = off. Exported: swfs_health_cache_trims / _cache_trim_freed_mib.
+seaweed_cache_trim_high_mib: 0
+seaweed_cache_trim_low_mib: 850
+seaweed_cache_trim_min_age_s: 600
+
+# The pre-2026-11-04 EC maintenance units (only cld-2 still carries them): 491c15d1 (infra) moved the work to swfs-maint.sh / swfs-maint.timer on every box. They are stopped and disabled
+# first (tasks), then these exact files are removed.
+seaweed_retired_units:
+  - swfs-ec-maint.timer
+  - swfs-ec-maint.service
+  - crfs-quota.timer       # RustFS-era quota agent (crfs-agent, removed with the retired files); enabled on cld-3, -5, -6 it fired a failing service every 5 min
+  - crfs-quota.service
+  - rustfs.service         # RustFS store, retired since the cluster runs SeaweedFS (2026-10-27)
+
+# The governor may also drop the page cache of the filer's leveldb tables (immutable .ldb files in data/seaweed-filer/ldb). Every filer holds a full copy of the cluster's metadata, so this
+# cache grows with the number of stored objects, not with traffic (cld-0: 9 MiB resident on 2026-11-18 morning, 328 MiB that afternoon). Cost: metadata reads of tables not read within the
+# min age go to the disk. Off by default; a canary on cld-0 with S3 latency probes before and after.
+seaweed_cache_trim_ldb: false
+
+# The governor also drops the cache of the clean *.log files in ~/cold/log (same min age, same trigger). Identical on all seven boxes (owner: cattle).
+seaweed_cache_trim_logs: true
+
+# Adaptive cadence of the governor: while charged usage is above FAST_ABOVE MiB it samples every FAST_INTERVAL seconds instead of every 30 (bursts of 50-70 MiB between 30-s passes
+# reached 1077 and 1249 on cld-0 and cld-3). A pass longer than 1 s makes the next one wait 10x its duration. 0 = off.
+seaweed_cache_trim_fast_above_mib: 0
+seaweed_cache_trim_fast_interval_s: 5
+
+# The S3 gateway's Prometheus endpoint, on the loopback only (swfs-health reads SeaweedFS_s3_request_total from it: swfs_health_s3_requests_total / _s3_5xx_total). The same number on every box
+# (cattle): a loopback port needs no provider assignment. swfs-health.py has the same constant.
+seaweed_s3_metrics_port: 19327
+
+
+# The provider's Pikkumies agent kept off on every cld box (cattle): see pmd_account/defaults. Identical on all seven.
+seaweed_pikkumies_off: true
+
+# Memory guard in swfs-health: above this many charged MiB (limit 1250) the largest processes OUTSIDE the declared core units (weed units, otelcol, node_exporter, the swfs-* scripts, systemd, sshd) are
+# stopped by exact PID, at most 3 per 10 s. Exported as swfs_health_guard_kills_total. Identical on all seven. 0 = off.
+seaweed_guard_high_mib: 1150
+
+# Automatic degrade of a stalled box: swfs-health stops this box's own volume server while the host IO PSI (avg10) is above 90 percent for 2 minutes AND its /status does not answer in 5 s,
+# and starts it after 5 calm minutes (PSI below 50). Out of the topology the gateways of the other boxes read the replicas / reconstruct the EC shards elsewhere. Identical on all seven.
+# The cw2 heartbeat-liveness patch does not cover this: it only drops a heartbeat stream to a stuck MASTER; a starved volume server keeps heartbeating.
+seaweed_degrade: true
