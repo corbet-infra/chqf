@@ -15,7 +15,8 @@ target=x86_64-unknown-linux-musl
 root=$(git rev-parse --show-toplevel)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-git -C "$root" archive HEAD | tar -x -C "$work"
+# The letter holds several packages: archive only cswd/, so that every path below stays the one of the package root.
+git -C "$root" archive HEAD:cswd | tar -x -C "$work"
 cd "$work/tools/swfs-tool"
 export CARGO_TARGET_DIR="$work/target"
 
@@ -42,7 +43,7 @@ if grep -a -q -E "$work|$cargo_home|$sysroot" "$out"; then echo "a build path is
 
 # --- SeaweedFS with our patches -------------------------------------------------------------------------------------------
 cd "$work"
-# shellcheck source=../patches/seaweedfs.pin
+# shellcheck source=../cswd/patches/seaweedfs.pin
 . "$work/patches/seaweedfs.pin"
 src="$work/seaweedfs-src.tar.gz"
 curl --fail --silent --show-error --location --retry 3 --output "$src" "$source_url"
