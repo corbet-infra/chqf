@@ -1,0 +1,23 @@
+schema = 1
+project = "czfs"
+
+# Select affected checks explicitly; no implicit full language/platform matrix.
+[checks.rust]
+kind = "cargo"
+actions = ["fmt", "test", "clippy"]
+cache_tools = [["rustc", "-vV"], ["cargo", "--version"]]
+
+# The behaviour test of the znapzend bootstrap script (stub zfs and curl; no pool needed).
+[checks.znapzend]
+kind = "commands"
+commands = [["bash", "contrib/znapzend/znapzend-bootstrap.test.sh"]]
+
+[render]
+render_schema = 2
+
+[jobs.verify]
+scheduler = "forgejo"
+runs_on = "linux"
+checks = ["rust", "znapzend"]
+workflow = "ci"
+command = ["bash", ".ci/run-cached.sh"]
