@@ -65,7 +65,7 @@ all:
 Install the collections and run the cluster playbook:
 
 ```sh
-ansible-galaxy collection install git+https://git.corbet.ch/corbet-infra/crfs.git   # pulls corbet.cpmd
+ansible-galaxy collection install 'git+https://git.corbet.ch/corbet-infra/chqf.git#/crfs/'   # pulls corbet.cpmd
 ansible-playbook corbet.crfs.cluster --check --diff    # dry run
 ansible-playbook corbet.crfs.cluster                   # configure, start all, wait for ready
 ansible-playbook corbet.crfs.check -e check_group=cluster \
@@ -402,7 +402,7 @@ The collection metadata is in `galaxy.yml` (namespace `corbet`, name `crfs`, ver
 
 ```sh
 ansible-galaxy collection build
-ansible-galaxy collection install git+https://git.corbet.ch/corbet-infra/crfs.git
+ansible-galaxy collection install 'git+https://git.corbet.ch/corbet-infra/chqf.git#/crfs/'
 ```
 
 Tests are standalone scripts (there is no CI configuration in the repository):

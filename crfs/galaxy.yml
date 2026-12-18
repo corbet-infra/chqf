@@ -19,8 +19,8 @@ tags:
   - seedbox
 dependencies:
   corbet.cpmd: ">=0.1.0"
-repository: https://git.corbet.ch/corbet-infra/crfs
-issues: https://git.corbet.ch/corbet-infra/crfs/issues
+repository: https://git.corbet.ch/corbet-infra/chqf
+issues: https://git.corbet.ch/corbet-infra/chqf/issues
 build_ignore:
   - '*.tar.gz'
   - .gitignore

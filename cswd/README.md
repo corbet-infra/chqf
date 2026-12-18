@@ -391,7 +391,7 @@ seaweed_ca_key_sops_file: secrets/ca.sops.yaml
 ```
 
 ```sh
-ansible-galaxy collection install git+https://git.corbet.ch/corbet-infra/cswd.git
+ansible-galaxy collection install 'git+https://git.corbet.ch/corbet-infra/chqf.git#/cswd/'
 ansible-playbook corbet.cswd.seaweedfs_volume -e target=host-a --check --diff
 ansible-playbook corbet.cswd.seaweedfs_volume -e target=host-a
 ansible-playbook corbet.cswd.seaweedfs_volume -e target=host-a -e seaweedfs_volume_start=true
