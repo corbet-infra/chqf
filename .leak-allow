@@ -1,0 +1,28 @@
+# Findings of the leak scan in content imported unchanged from formerly public repositories.
+# One entry per file and class (no wildcard over a directory). Reasons are public text: they name paths and classes, never a value.
+# The history scan has no allow-list: its findings are the same ones, in the old commits that are kept as they were.
+crfs/galaxy.yml person imported unchanged from the formerly public repository crfs; history kept, not rewritten; this letter is private
+crfs/roles/rustfs/files/crfs-hostwatch.py host imported unchanged from the formerly public repository crfs; history kept, not rewritten; this letter is private
+crfs/tests/fixture/test-hostwatch.py host imported unchanged from the formerly public repository crfs; history kept, not rewritten; this letter is private
+cswd/galaxy.yml person imported unchanged from the formerly public repository cswd; history kept, not rewritten; this letter is private
+cswd/patches/rig/README.md date imported unchanged from the formerly public repository cswd; history kept, not rewritten; this letter is private
+cswd/patches/rig/master-hang-hook.patch date imported unchanged from the formerly public repository cswd; history kept, not rewritten; this letter is private
+cswd/patches/rig/rig.sh date imported unchanged from the formerly public repository cswd; history kept, not rewritten; this letter is private
+cswd/patches/volume-heartbeat-liveness.patch date imported unchanged from the formerly public repository cswd; history kept, not rewritten; this letter is private
+cswd/patches/volume-heartbeat-liveness.patch host imported unchanged from the formerly public repository cswd; history kept, not rewritten; this letter is private
+cswd/roles/pmd_account/defaults/main.yml date imported unchanged from the formerly public repository cswd; history kept, not rewritten; this letter is private
+cswd/roles/seaweedfs_volume/defaults/main.yml date imported unchanged from the formerly public repository cswd; history kept, not rewritten; this letter is private
+cswd/roles/seaweedfs_volume/files/swfs-health.py date imported unchanged from the formerly public repository cswd; history kept, not rewritten; this letter is private
+cswd/roles/seaweedfs_volume/files/swfs-master-guard.py date imported unchanged from the formerly public repository cswd; history kept, not rewritten; this letter is private
+cswd/roles/seaweedfs_volume/tasks/main.yml date imported unchanged from the formerly public repository cswd; history kept, not rewritten; this letter is private
+cswd/tests/unit/test_swfs_health.py date imported unchanged from the formerly public repository cswd; history kept, not rewritten; this letter is private
+cswd/tests/unit/test_swfs_health.py host imported unchanged from the formerly public repository cswd; history kept, not rewritten; this letter is private
+cswd/tests/unit/test_swfs_health.py person imported unchanged from the formerly public repository cswd; history kept, not rewritten; this letter is private
+cswd/tests/unit/test_swfs_master_guard.py date imported unchanged from the formerly public repository cswd; history kept, not rewritten; this letter is private
+cswd/tests/unit/test_swfs_master_guard.py host imported unchanged from the formerly public repository cswd; history kept, not rewritten; this letter is private
+cswd/tools/swfs-tool/README.md date imported unchanged from the formerly public repository cswd; history kept, not rewritten; this letter is private
+cswd/tools/swfs-tool/src/identities.rs date imported unchanged from the formerly public repository cswd; history kept, not rewritten; this letter is private
+cswd/tools/swfs-tool/src/parse.rs date imported unchanged from the formerly public repository cswd; history kept, not rewritten; this letter is private
+cswd/tools/swfs-tool/src/roll.rs date imported unchanged from the formerly public repository cswd; history kept, not rewritten; this letter is private
+cswd/tools/swfs-tool/src/runner.rs date imported unchanged from the formerly public repository cswd; history kept, not rewritten; this letter is private
+cswd/tools/swfs-tool/src/time_util.rs date imported unchanged from the formerly public repository cswd; history kept, not rewritten; this letter is private
