@@ -6,7 +6,7 @@ raft heartbeats keep running. That is the state box-1 was in on 2026-11-12 (syst
 stream). A SIGSTOP is not a substitute: it also stops the transport, so gRPC keepalive ends the stream after ~80 s.
 
 Build (any machine with Go): take the source archive named by `patches/seaweedfs.pin`, apply the production patches you want to
-compare and `master-hang-hook.patch` on top, and build `./weed` as `.ci/release-build.sh` does (static, `CGO_ENABLED=0`):
+compare and `master-hang-hook.patch` on top, and build `./weed` as `.ci/cswd-release-build.sh` (at the repository root) does (static, `CGO_ENABLED=0`):
 
     . patches/seaweedfs.pin && curl -fsSL -o src.tgz "$source_url" && echo "$source_sha256  src.tgz" | sha256sum -c -
     mkdir src && tar -xzf src.tgz -C src --strip-components=1 && cd src

@@ -1,10 +1,6 @@
 <!-- SPDX-License-Identifier: LGPL-3.0-or-later -->
 # corbet.cswd - SeaweedFS on rented Pulsed Media seedboxes
 
-<!-- ccid:security:begin (rendered by ccid render; do not edit by hand) -->
-**Security and dependencies:** watched by Renovate (with OSV vulnerability alerts); an update is merged only when its tests pass. See the [security policy](SECURITY.md).
-<!-- ccid:security:end -->
-
 An Ansible collection that runs [SeaweedFS](https://github.com/seaweedfs/seaweedfs) on rented seedbox accounts (Pulsed Media
 "Storage Box" class: shared Debian VMs, **no root**, one unprivileged user). Nothing runs as root, nothing needs `become`,
 nothing is installed outside the account's home directory. The box basics (inventory, fact sheets, debloat, hardening, TLS
@@ -435,7 +431,7 @@ kept outside the repository.
 ## Releases
 
 A release is two files and a `SHA256SUMS` file on the forge's release page, built from the tagged commit by
-`.ci/release-build.sh`, only when one is dispatched:
+`.ci/cswd-release-build.sh` (at the repository root), only when one is dispatched:
 
 - `swfs-tool-v<version>-x86_64-unknown-linux-musl`: `swfs-tool` as one static Linux binary. It needs no libraries at run
   time: download it, compare its checksum, and run it (`swfs-tool --version` names the release).

@@ -262,14 +262,15 @@ actions.
 
 ## Build and test
 
-The crate uses Rust edition 2024 and a stable toolchain (`.prototools` pins
-`rust = "stable"`); `Cargo.toml` sets `unsafe_code = "forbid"` and the
+The crate uses Rust edition 2024 and a stable toolchain (the `.prototools` at the
+repository root pins `rust = "stable"`); `Cargo.toml` sets `unsafe_code = "forbid"` and the
 dependencies are `cdrv` (git), `clap`, `serde`, `serde_json` and `thiserror`.
 
-CI is declared in `.ci/ccid.toml`: the `rust` check has the cargo actions
-`fmt`, `test` and `clippy`, and the `verify` job runs `.ci/run-cached.sh`.
-The generated Forgejo workflows are `.forgejo/workflows/ci.yml` (the `verify`
-job) and `.forgejo/workflows/portable-paths.yml`. `deny.toml` sets the
+CI is declared once for the whole repository, in the root `.ci/ccid.toml`: the
+check `czfs-rust` has the cargo actions `fmt`, `test` and `clippy` of this
+crate, and `czfs-contrib` runs the test scripts of `contrib/`; both belong to
+the `verify` job. The Forgejo workflows are generated from that file
+(`.forgejo/workflows/` at the repository root). `deny.toml` sets the
 dependency-license policy.
 
 The corresponding local commands are:

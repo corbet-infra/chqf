@@ -19,11 +19,22 @@ its own directory, its own licence files and its own manifest.
 Every package was imported with its complete history from its former repository (`czfs`, `crfs`, `cswd`).
 The original commits are in this repository with their original hashes and signatures; one commit per
 package then moves the whole tree into the package's directory without changing a byte of content. Use
-`git blame` for the origin of a line. `git log --follow -- <package>/<file>` also works across the move,
-but it searches every package's old history for a file of that name, so start it at the package's own
-move commit (`git log --follow <move commit> -- <package>/<file>`) for a file such as `README.md`.
+`git blame` for the origin of a line.
 
-The old tags are carried with the package name in front: `czfs-v0.1.0`, `cswd-v0.1.0`, `cswd-v0.2.0`.
+For the history of one file, ask twice: `git log --oneline main -- <package>/<file>` gives the move commit
+and everything after it, `git log --oneline <move commit>^ -- <file>` gives the history before the move,
+under the old path. Find the move commit with `git log --oneline --grep='^<package>: move into'`.
+`git log --follow` is not reliable here: after the move it follows the old path through the history of
+every package, so a file name such as `README.md` pulls in the other packages' commits, and started at the
+move commit it misses everything after it.
+
+`git describe` and `git bisect` across the merges of the packages are not meaningful: a range counts the
+commits of every package, and the old commits have no `<package>/` directory. Inside one package's old
+history they work as before; start `git bisect` with the old tip as the bad commit (`819c27e` czfs,
+`5328d20` crfs, `d1288fb` cswd).
+
+The old tags are carried with the package name in front, as the original tag objects: `czfs-v0.1.0`,
+`cswd-v0.1.0`, `cswd-v0.2.0`.
 
 ## Checks and releases
 
