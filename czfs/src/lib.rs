@@ -9,7 +9,9 @@
 //!   leaves, the port of `nixstorage`'s `reconcile.sh`,
 //! - manages **instance disks**: 4Kn zvols, clones of a base image's `@clean`
 //!   snapshot, snapshots, and reset to `@clean` by rollback,
-//! - verifies a live **partition layout** with `sfdisk --json`, read-only.
+//! - verifies a live **partition layout** with `sfdisk --json`, read-only,
+//! - samples **ZIL commit load** ([`zil`]) and proves the **volume-root
+//!   guard** ([`guard`]).
 //!
 //! ZFS is read through the `zfs` CLI's JSON output (OpenZFS 2.3+) behind the
 //! [`Zfs`] trait; the filesystem behind [`Fs`]; partition tables behind
@@ -51,6 +53,7 @@ pub mod disks;
 pub mod error;
 pub mod fixture;
 pub mod fs;
+pub mod guard;
 pub mod layout;
 pub mod owner;
 pub mod plan;
@@ -58,6 +61,7 @@ pub mod save;
 pub mod shape;
 pub mod units;
 pub mod zfs;
+pub mod zil;
 
 pub use decl::Declaration;
 pub use disks::{DiskResetter, InstanceDisk};

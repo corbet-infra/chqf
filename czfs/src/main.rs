@@ -1,5 +1,7 @@
-//! The `czfs` command: print a plan; execute it only with `--apply`.
+//! The `czfs` command: print a plan; execute it only with `--apply`; sample
+//! ZIL load; prove the volume-root guard.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -9,6 +11,7 @@ use clap::{Parser, Subcommand};
 use czfs::disks::{CLEAN, plan_reset};
 use czfs::fixture::{FixtureFs, FixtureState, FixtureZfs};
 use czfs::plan::{CommandRunner, Plan};
+use czfs::zil::{CollectOptions, Group, RemoteOptions, SecondsError};
 use czfs::{Declaration, Error, Result};
 
 #[derive(Debug, Parser)]
@@ -29,6 +32,13 @@ enum Command {
         #[command(subcommand)]
         command: PlanCommand,
     },
+    /// Sample the synchronous-write load of a ZFS pool.
+    ZilSample {
+        #[command(subcommand)]
+        command: Box<ZilCommand>,
+    },
+    /// Prove the immutable volume-root guard (root only).
+    GuardProof,
 }
 
 #[derive(Debug, Subcommand)]
@@ -58,9 +68,84 @@ enum PlanCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum ZilCommand {
+    /// Read kstat, metrics, zpool, probes and journal on the node; print one JSON object.
+    Collect {
+        /// Sampling interval, in seconds (positive decimal digits).
+        #[arg(long, default_value = "60", allow_hyphen_values = true)]
+        seconds: String,
+        /// The pool whose `/proc/spl/kstat/zfs/<pool>/objset-*` is read.
+        #[arg(long)]
+        pool: String,
+        /// An existing scratch directory; `collect` creates its own subdirectory inside it.
+        #[arg(long)]
+        probe_dir: PathBuf,
+        /// The kstat root directory.
+        #[arg(long, default_value = czfs::zil::DEFAULT_KSTAT_ROOT)]
+        kstat_root: PathBuf,
+        /// The metrics URL to scrape (required).
+        #[arg(long)]
+        metrics_url: String,
+        /// The service name used in the report headings (required).
+        #[arg(long)]
+        metrics_service: String,
+        /// The journal unit name (required).
+        #[arg(long)]
+        journal_unit: String,
+        /// The journal line match text (required).
+        #[arg(long)]
+        journal_match: String,
+        /// A dataset group as `LABEL=PREFIX` (or bare `LABEL` for a catch-all); repeatable.
+        #[arg(long = "group", value_name = "LABEL=PREFIX")]
+        groups: Vec<String>,
+    },
+    /// Format a collected JSON object as the report text.
+    Report {
+        /// The collected JSON file; standard input when omitted.
+        #[arg(long)]
+        input: Option<PathBuf>,
+    },
+    /// Collect through an ssh command (binary streamed on stdin) and print the report.
+    Run {
+        /// The machine name passed to the ssh command and printed in the header.
+        machine: String,
+        /// Sampling interval, in seconds (positive decimal digits).
+        #[arg(default_value = "60", allow_hyphen_values = true)]
+        seconds: String,
+        /// The ssh command: invoked as `<ssh> <machine> <remote shell command>`.
+        #[arg(long)]
+        ssh: PathBuf,
+        /// The pool whose datasets are sampled.
+        #[arg(long)]
+        pool: String,
+        /// An existing scratch directory on the node; `collect` creates its own subdirectory inside it.
+        #[arg(long)]
+        probe_dir: PathBuf,
+        /// The kstat root directory on the node.
+        #[arg(long, default_value = czfs::zil::DEFAULT_KSTAT_ROOT)]
+        kstat_root: PathBuf,
+        /// The metrics URL on the node (required).
+        #[arg(long)]
+        metrics_url: String,
+        /// The service name used in the report headings (required).
+        #[arg(long)]
+        metrics_service: String,
+        /// The journal unit name (required).
+        #[arg(long)]
+        journal_unit: String,
+        /// The journal line match text (required).
+        #[arg(long)]
+        journal_match: String,
+        /// A dataset group as `LABEL=PREFIX` (or bare `LABEL` for a catch-all); repeatable.
+        #[arg(long = "group", value_name = "LABEL=PREFIX")]
+        groups: Vec<String>,
+    },
+}
+
 fn main() -> ExitCode {
     match run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             eprintln!("czfs: {error}");
             ExitCode::FAILURE
@@ -68,16 +153,125 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<()> {
+fn resolve_seconds(text: &str) -> std::result::Result<u64, ExitCode> {
+    match czfs::zil::parse_seconds(text) {
+        Ok(seconds) => Ok(seconds),
+        Err(SecondsError::NotNumber) => {
+            eprintln!("czfs: seconds must be a number");
+            Err(ExitCode::from(1))
+        }
+        Err(SecondsError::Zero) => {
+            eprintln!("czfs: seconds must be greater than zero");
+            Err(ExitCode::from(2))
+        }
+    }
+}
+
+fn resolve_groups(specs: &[String]) -> std::result::Result<Vec<Group>, ExitCode> {
+    specs
+        .iter()
+        .map(|spec| {
+            Group::parse(spec).map_err(|message| {
+                eprintln!("czfs: {message}");
+                ExitCode::from(2)
+            })
+        })
+        .collect()
+}
+
+fn run() -> Result<ExitCode> {
     match Cli::parse().command {
         Command::Plan { command } => match command {
-            PlanCommand::Converge { decl, state, apply } => plan_converge(&decl, &state, apply),
+            PlanCommand::Converge { decl, state, apply } => {
+                plan_converge(&decl, &state, apply)?;
+                Ok(ExitCode::SUCCESS)
+            }
             PlanCommand::Reset {
                 instance,
                 state,
                 apply,
-            } => plan_reset_command(&instance, &state, apply),
+            } => {
+                plan_reset_command(&instance, &state, apply)?;
+                Ok(ExitCode::SUCCESS)
+            }
         },
+        Command::ZilSample { command } => match *command {
+            ZilCommand::Collect {
+                seconds,
+                pool,
+                probe_dir,
+                kstat_root,
+                metrics_url,
+                metrics_service,
+                journal_unit,
+                journal_match,
+                groups,
+            } => {
+                let seconds = match resolve_seconds(&seconds) {
+                    Ok(seconds) => seconds,
+                    Err(code) => return Ok(code),
+                };
+                let groups = match resolve_groups(&groups) {
+                    Ok(groups) => groups,
+                    Err(code) => return Ok(code),
+                };
+                zil_collect(&CollectOptions {
+                    seconds,
+                    pool,
+                    kstat_root,
+                    metrics_url,
+                    metrics_service,
+                    journal_unit,
+                    journal_match,
+                    groups,
+                    probe_dir,
+                })?;
+                Ok(ExitCode::SUCCESS)
+            }
+            ZilCommand::Report { input } => zil_report(input.as_deref()),
+            ZilCommand::Run {
+                machine,
+                seconds,
+                ssh,
+                pool,
+                probe_dir,
+                kstat_root,
+                metrics_url,
+                metrics_service,
+                journal_unit,
+                journal_match,
+                groups,
+            } => {
+                let seconds = match resolve_seconds(&seconds) {
+                    Ok(seconds) => seconds,
+                    Err(code) => return Ok(code),
+                };
+                let groups = match resolve_groups(&groups) {
+                    Ok(groups) => groups,
+                    Err(code) => return Ok(code),
+                };
+                zil_run(&RemoteOptions {
+                    machine,
+                    seconds,
+                    ssh,
+                    pool,
+                    probe_dir,
+                    kstat_root,
+                    metrics_url,
+                    metrics_service,
+                    journal_unit,
+                    journal_match,
+                    groups,
+                })?;
+                Ok(ExitCode::SUCCESS)
+            }
+        },
+        Command::GuardProof => {
+            let mut stdout = std::io::stdout();
+            let mut stderr = std::io::stderr();
+            let code = czfs::guard::run(&czfs::guard::RealSys, &mut stdout, &mut stderr)?;
+            Ok(ExitCode::from(code))
+        }
     }
 }
 
@@ -102,6 +296,64 @@ fn plan_reset_command(instance: &str, state_path: &Path, apply: bool) -> Result<
     let mut log = cdrv::EventLog::new(hostname(), cdrv::Source::Czfs, 1);
     let plan = plan_reset(&disk, CLEAN, &zfs, &fs, &mut log, now())?;
     print_plan(&plan, apply)
+}
+
+fn zil_collect(options: &CollectOptions) -> Result<()> {
+    let collected = czfs::zil::collect(options)?;
+    let json = serde_json::to_string(&collected).map_err(|error| Error::Json {
+        what: "collected".to_owned(),
+        source: error,
+    })?;
+    println!("{json}");
+    Ok(())
+}
+
+fn zil_report(input: Option<&Path>) -> Result<ExitCode> {
+    let text = match input {
+        Some(path) => std::fs::read_to_string(path).map_err(|error| Error::Io {
+            path: path.to_path_buf(),
+            source: error,
+        })?,
+        None => {
+            let mut text = String::new();
+            std::io::stdin()
+                .read_to_string(&mut text)
+                .map_err(|error| Error::Io {
+                    path: PathBuf::from("<stdin>"),
+                    source: error,
+                })?;
+            text
+        }
+    };
+    let collected: czfs::zil::Collected =
+        serde_json::from_str(&text).map_err(|error| Error::Json {
+            what: "collected".to_owned(),
+            source: error,
+        })?;
+    if collected.seconds == 0 {
+        eprintln!("czfs: seconds must be greater than zero");
+        return Ok(ExitCode::from(2));
+    }
+    print!("{}", czfs::zil::report(&collected)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn zil_run(options: &RemoteOptions) -> Result<()> {
+    use std::io::Write;
+    let mut stdout = std::io::stdout();
+    writeln!(stdout, "### {} {}", options.machine, czfs::zil::now_iso()).map_err(|error| {
+        Error::Io {
+            path: PathBuf::from("<stdout>"),
+            source: error,
+        }
+    })?;
+    stdout.flush().map_err(|error| Error::Io {
+        path: PathBuf::from("<stdout>"),
+        source: error,
+    })?;
+    let collected = czfs::zil::run_remote(options)?;
+    print!("{}", czfs::zil::report(&collected)?);
+    Ok(())
 }
 
 fn print_plan(plan: &Plan, apply: bool) -> Result<()> {
