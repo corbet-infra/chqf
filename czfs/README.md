@@ -2,9 +2,11 @@
 
 `czfs` is the storage software behind `nixstorage`'s declarations: dataset
 shape convergence, ownership convergence, instance disks and a read-only
-partition-layout check. The crate is both a library (`czfs`) and a binary
-(`czfs`). A pass only computes a plan; every action runs only when `--apply`
-is given.
+partition-layout check. It also carries two storage diagnostics: `zil-sample`
+(collect and report ZFS ZIL synchronous-write load) and `guard-proof` (prove
+the immutable volume-root guard on a throwaway directory). The crate is both a
+library (`czfs`) and a binary (`czfs`). A pass only computes a plan; every
+action runs only when `--apply` is given.
 
 In the family, `czfs` depends on the `cdrv` crate for the shared event and
 disk types, implements the `cdrv::DiskReset` trait, consumes declarations
@@ -18,6 +20,10 @@ uid/gid) in the Nix declaration. The ownership reconciler is a port of
 ```text
 czfs plan converge --decl <PATH> --state <PATH> [--apply]
 czfs plan reset <INSTANCE> --state <PATH> [--apply]
+czfs zil-sample collect --pool <POOL> --probe-dir <DIR> --metrics-url <URL> --metrics-service <NAME> --journal-unit <UNIT> --journal-match <TEXT> [--group <LABEL=PREFIX>]... [--seconds <N>] [--kstat-root <PATH>]
+czfs zil-sample report [--input <PATH>]
+czfs zil-sample run <MACHINE> [SECONDS] --ssh <COMMAND> --pool <POOL> --probe-dir <DIR> --metrics-url <URL> --metrics-service <NAME> --journal-unit <UNIT> --journal-match <TEXT> [--group <LABEL=PREFIX>]... [--kstat-root <PATH>]
+czfs guard-proof
 ```
 
 | Command | Argument | Type | Required | Default | Meaning |
@@ -28,11 +34,36 @@ czfs plan reset <INSTANCE> --state <PATH> [--apply]
 | `plan reset` | `<INSTANCE>` | string | yes | — | the instance whose disk to reset |
 | `plan reset` | `--state` | path | yes | — | recorded observations and the instance disk binding |
 | `plan reset` | `--apply` | flag | no | off | execute the planned actions |
+| `zil-sample collect` | `--pool` | string | yes | — | pool whose `objset-*` kstat files are read |
+| `zil-sample collect` | `--probe-dir` | path | yes | — | an existing directory; `collect` creates its own hidden subdirectory inside it and removes only that |
+| `zil-sample collect` | `--seconds` | integer | no | 60 | positive decimal sampling interval, in seconds (zero and non-digits are refused) |
+| `zil-sample collect` | `--kstat-root` | path | no | `/proc/spl/kstat/zfs` | directory holding `<pool>/objset-*` |
+| `zil-sample collect` | `--metrics-url` | URL | yes | — | metrics endpoint to scrape |
+| `zil-sample collect` | `--metrics-service` | string | yes | — | service name in the report headings (e.g. `metrics`) |
+| `zil-sample collect` | `--journal-unit` | string | yes | — | systemd unit whose journal is counted |
+| `zil-sample collect` | `--journal-match` | string | yes | — | substring counted in journal lines |
+| `zil-sample collect` | `--group` | `LABEL=PREFIX` | no (repeatable) | — | dataset group; bare `LABEL` or `LABEL=` is the catch-all; longest matching prefix wins at a `/` boundary; unmatched datasets are `other` |
+| `zil-sample report` | `--input` | path | no | standard input | one collected JSON object |
+| `zil-sample run` | `<MACHINE>` | string | yes | — | machine name passed to the ssh command and printed in the header |
+| `zil-sample run` | `[SECONDS]` | integer | no | 60 | positive decimal sampling interval, in seconds |
+| `zil-sample run` | `--ssh` | path | yes | — | ssh command, invoked as `<COMMAND> <MACHINE> <remote shell command>` |
+| `zil-sample run` | `--pool` | string | yes | — | pool whose datasets are sampled |
+| `zil-sample run` | `--probe-dir` | path | yes | — | existing probe scratch directory on the node |
+| `zil-sample run` | `--kstat-root` | path | no | `/proc/spl/kstat/zfs` | kstat root on the node |
+| `zil-sample run` | `--metrics-url` | URL | yes | — | metrics endpoint on the node |
+| `zil-sample run` | `--metrics-service` | string | yes | — | service name in the report headings |
+| `zil-sample run` | `--journal-unit` | string | yes | — | systemd unit whose journal is counted |
+| `zil-sample run` | `--journal-match` | string | yes | — | substring counted in journal lines |
+| `zil-sample run` | `--group` | `LABEL=PREFIX` | no (repeatable) | — | dataset group, as for `collect` |
+| `guard-proof` | — | — | — | — | prove the immutable volume-root guard (root only) |
 | all | `-h`, `--help` | flag | no | — | print help and exit |
 | all | `-V`, `--version` | flag | no | — | print the version and exit |
 | all | `help [COMMAND]...` | subcommand | no | — | print help for a command |
 
-The binary reads no environment variables and defines no cargo features.
+The planning commands read no environment variables and the crate defines no
+cargo features. `zil-sample` and `guard-proof` run system tools through
+`PATH` (`zpool`, `curl`, `dd`, `journalctl`, `date`, `id`, `chattr`, `mount`,
+`umount`, `mountpoint`).
 
 Behaviour:
 
@@ -47,6 +78,59 @@ Behaviour:
   success exits zero.
 - `plan reset` fails with an unknown-instance error when the state file has no
   binding for that instance.
+
+ZIL sampling (`zil-sample`):
+
+- `collect` reads `<kstat-root>/<pool>/objset-*` before and after the
+  interval, starts `zpool iostat -l -H -p <pool> <secs> 2`, reads the WAL
+  fsync and backend commit histogram counters from the metrics endpoint,
+  measures 200 `O_DSYNC` 4 KiB writes three times in a fresh hidden
+  subdirectory of `--probe-dir`, and counts lines containing
+  `--journal-match` in the `--journal-unit` journal over the last hour and
+  day. It prints one JSON object. `--probe-dir` must be an existing directory
+  and must not resolve to `/`; `collect` creates its own uniquely named `0700`
+  subdirectory inside it, writes only there, and removes only that
+  subdirectory afterwards (also on error). It never removes `--probe-dir` or
+  any sibling file.
+- `report` is pure: it formats that JSON object as the report text. The
+  groups, their labels and prefixes, the metrics service name and URL, and the
+  journal unit and match text all come from the caller (`--group`,
+  `--metrics-service`, `--metrics-url`, `--journal-unit`, `--journal-match`);
+  no deployment facts are compiled in. Groups print in first-occurrence list
+  order; matching uses the longest matching prefix (ties keep the earlier
+  entry); unmatched datasets use a catch-all group at its list position, or
+  `other` last when no catch-all was given. A dataset absent from the first
+  snapshot is counted from a zero baseline (the old awk's array reference
+  created the entry before its skip test). If the first snapshot is empty,
+  no rows are printed, matching the old awk's `FNR==NR` behaviour. Top
+  datasets sort by the printed two-decimal rate, then the whole line in byte
+  order (C locale; the old shell `sort` used the node's locale). The old awk's
+  group iteration order was hash order; callers reproduce any desired order
+  through the group list.
+- `seconds` is a positive decimal digit sequence; an omitted or empty value
+  is 60, `0` (or `00`) is refused with exit 2, and non-digits (including
+  `+5`, `-5`, `1.5`) with exit 1. `report` refuses a JSON document with
+  `seconds: 0`.
+- `run` prints `### <machine> <date -Is>` (the argument as given, not a
+  resolved alias), streams the current binary over the ssh command's standard
+  input to a temporary file under `/run` on the node, runs `zil-sample
+  collect` there and removes the file; no installation is needed. The node
+  must execute the same architecture as the local binary (a static build is
+  recommended). `--probe-dir`, `--pool`, `--metrics-url`, `--metrics-service`,
+  `--journal-unit` and `--journal-match` have no default.
+- If the probe subdirectory cannot be created, `collect` exits with an error
+  and prints no JSON (the old shell streamed earlier sections before failing
+  at the probe).
+
+Volume-root guard proof (`guard-proof`, root only):
+
+- Prints four verdict lines (exit 0 if all hold, 1 if a check failed, 2 when
+  not root): an immutable empty mount point refuses a write and a mkdir, a
+  tmpfs mounted over it accepts a write, and after the unmount the write is
+  refused again. Cleanup unmounts, clears the immutable attribute and removes
+  the throwaway directory under `/run`. The system calls sit behind
+  `guard::Sys` and are tested with a fake; the real root proof is an operator
+  step.
 
 ### Example
 
@@ -192,6 +276,10 @@ features.
 | `plan::Action`, `plan::Plan`, `plan::Runner`, `plan::CommandRunner` | structs/trait | one argv, a list of actions plus events, and the executor |
 | `fixture::FixtureState`, `FixtureMeta`, `FixtureZfs`, `FixtureFs`, `FixtureTables`, `RecordingRunner` | structs | fixture-backed observations and a recording runner |
 | `units::parse_size` | fn | parse a ZFS size (`32K`, `1M`, `4096`, `1T`, ...) into bytes |
+| `zil::collect`, `zil::report`, `zil::run_remote` | fns | collect a sample, format a report, run collect through an ssh command |
+| `zil::Collected`, `zil::KstatRow`, `zil::Group`, `zil::CollectOptions`, `zil::RemoteOptions` | structs | the collected JSON document, one kstat row, one dataset group and the two option sets |
+| `zil::parse_kstat`, `zil::parse_metrics`, `zil::group_for`, `zil::parse_seconds`, `zil::remote_command` | fns | kstat and metrics parsing, dataset grouping, seconds validation and the remote shell command |
+| `guard::run`, `guard::Sys`, `guard::RealSys` | fn/trait/struct | the volume-root guard proof and its system seam |
 | `Error`, `Result` | enum/alias | every failure and refusal |
 
 ### Events
@@ -256,6 +344,11 @@ actions.
 - Layout verification writes nothing to a block device.
 - Ownership never follows a symlink (`chown -h`), and `chmod` is never
   recursive.
+- `zil-sample` writes only inside a fresh hidden subdirectory it creates in
+  the required existing `--probe-dir`, and removes only that subdirectory; it
+  never deletes the given directory or its siblings. The probe path has no
+  default. `guard-proof` needs root and touches only its own `/run` throwaway
+  directory.
 - The repository holds no host data: pool, dataset, device and path names in
   fixtures and tests are synthetic, and identity resolution stays in the Nix
   declaration.
@@ -290,8 +383,13 @@ prune and carve-outs; shallowest-first leaves; a malformed mode failing the
 pass before any action; 4Kn refusal of 512/512e; clone, snapshot and reset
 sequences against a fixture `Zfs`; a base image never being a rollback target;
 a clone of another base being refused; the `DiskReset` seam executing a plan;
-layout pass, failure and skip; and the save-image rules. No test touches a
-pool or a real filesystem.
+layout pass, failure and skip; the save-image rules; the ZIL report over
+synthetic fixtures and edge cases, including printed-rate ties, an empty first
+snapshot and seconds validation, `collect` against command stubs with probe
+directory sibling preservation on success and failure, and `run` against a
+fake ssh command; and the four guard-proof verdicts plus their failure paths
+against a fake `Sys`. No test touches a pool or a real filesystem outside a
+temporary directory.
 
 ## Backup helper scripts (`contrib/znapzend`)
 
