@@ -201,6 +201,15 @@ fn write_executable(path: &Path, body: &str) {
 }
 
 #[cfg(unix)]
+fn tool_on_path(name: &str) -> PathBuf {
+    let path = std::env::var_os("PATH").expect("PATH is set");
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| panic!("{name} is not on PATH"))
+}
+
+#[cfg(unix)]
 fn install_stubs(stubs: &Path) {
     fs::create_dir_all(stubs).expect("stubs dir");
     write_executable(
@@ -370,9 +379,13 @@ fn signals_during_probe_remove_only_the_probe_subdir_and_exit_128_plus_signal() 
     fs::create_dir_all(kstat_root.join("example-pool")).expect("kstat dir");
     fs::create_dir_all(probe_dir.join("sub")).expect("probe dir");
     install_stubs(&stubs);
+    let sleep = tool_on_path("sleep");
     write_executable(
         &stubs.join("dd"),
-        "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$MARKER\"\nexec /bin/sleep 5\n",
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$MARKER\"\nexec '{}' 5\n",
+            sleep.display()
+        ),
     );
     fs::write(probe_dir.join("keepme"), "keep me\n").expect("sibling file");
     fs::write(probe_dir.join("sub/f"), "nested\n").expect("nested sibling");
@@ -532,7 +545,7 @@ fn seconds_validation_matches_the_old_acceptance_and_exit_codes() {
                 "example-node",
                 seconds,
                 "--ssh",
-                "/bin/false",
+                "false",
                 "--pool",
                 "example-pool",
             ])
