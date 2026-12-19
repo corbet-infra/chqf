@@ -13,6 +13,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGTERM};
+use signal_hook::iterator::Signals;
 
 use crate::error::{Error, Result};
 
@@ -604,7 +606,19 @@ pub fn collect(options: &CollectOptions) -> Result<Collected> {
             "seconds must be greater than zero".to_owned(),
         ));
     }
+    let mut signals = Signals::new([SIGHUP, SIGINT, SIGTERM]).map_err(|error| Error::Io {
+        path: PathBuf::from("<signals>"),
+        source: error,
+    })?;
+    let signal_handle = signals.handle();
     let probe_dir = create_probe_subdir(&options.probe_dir)?;
+    let probe_for_signals = probe_dir.clone();
+    let signal_thread = std::thread::spawn(move || {
+        if let Some(signal) = signals.forever().next() {
+            let _ = std::fs::remove_dir_all(&probe_for_signals);
+            std::process::exit(128 + signal);
+        }
+    });
     let io_child = spawn_iostat(&options.pool, options.seconds);
     let before = read_kstats(&options.kstat_root, &options.pool);
     let metrics_before = read_metrics(&options.metrics_url);
@@ -639,6 +653,8 @@ pub fn collect(options: &CollectOptions) -> Result<Collected> {
         journal_last_day,
     };
     let _ = std::fs::remove_dir_all(&probe_dir);
+    signal_handle.close();
+    let _ = signal_thread.join();
     Ok(collected)
 }
 

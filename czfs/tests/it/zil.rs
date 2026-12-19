@@ -358,6 +358,80 @@ fn failed_collect_keeps_sibling_files_and_never_removes_the_probe_dir() {
     let _ = fs::remove_dir_all(&root);
 }
 
+#[cfg(unix)]
+#[test]
+fn signals_during_probe_remove_only_the_probe_subdir_and_exit_128_plus_signal() {
+    let root = std::env::temp_dir().join(format!("czfs-zil-signal-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let stubs = root.join("bin");
+    let kstat_root = root.join("kstat");
+    let probe_dir = root.join("probe");
+    let marker = root.join("dd.started");
+    fs::create_dir_all(kstat_root.join("example-pool")).expect("kstat dir");
+    fs::create_dir_all(probe_dir.join("sub")).expect("probe dir");
+    install_stubs(&stubs);
+    write_executable(
+        &stubs.join("dd"),
+        "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$MARKER\"\nexec /bin/sleep 5\n",
+    );
+    fs::write(probe_dir.join("keepme"), "keep me\n").expect("sibling file");
+    fs::write(probe_dir.join("sub/f"), "nested\n").expect("nested sibling");
+
+    for (signal, expected) in [("TERM", 143), ("INT", 130), ("HUP", 129)] {
+        let _ = fs::remove_file(&marker);
+        let child = collect_command(&stubs, &probe_dir, &kstat_root)
+            .env("MARKER", &marker)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn collect");
+        let child_pid = child.id();
+        let mut waited = 0;
+        while !marker.exists() {
+            assert!(waited < 100, "dd stub did not start for {signal}");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            waited += 1;
+        }
+        let kill_status = Command::new("kill")
+            .args([format!("-{signal}"), child_pid.to_string()])
+            .status()
+            .expect("run kill");
+        assert!(kill_status.success(), "kill -{signal} failed");
+        let status = child.wait_with_output().expect("wait collect");
+        assert_eq!(status.status.code(), Some(expected), "signal {signal}");
+
+        assert!(probe_dir.is_dir(), "given probe directory remains");
+        assert_eq!(
+            fs::read_to_string(probe_dir.join("keepme")).expect("keepme"),
+            "keep me\n"
+        );
+        assert_eq!(
+            fs::read_to_string(probe_dir.join("sub/f")).expect("sub/f"),
+            "nested\n"
+        );
+        let mut names: Vec<String> = fs::read_dir(&probe_dir)
+            .expect("probe dir")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec!["keepme", "sub"],
+            "probe subdirectory removed after {signal}"
+        );
+        if let Ok(pid) = fs::read_to_string(&marker) {
+            let _ = Command::new("kill").args(["-KILL", pid.trim()]).status();
+        }
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[test]
 fn collect_refuses_a_probe_dir_that_is_missing_a_file_or_root() {
     let root = std::env::temp_dir().join(format!("czfs-zil-probe-bad-{}", std::process::id()));

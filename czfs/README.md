@@ -90,8 +90,9 @@ ZIL sampling (`zil-sample`):
   day. It prints one JSON object. `--probe-dir` must be an existing directory
   and must not resolve to `/`; `collect` creates its own uniquely named `0700`
   subdirectory inside it, writes only there, and removes only that
-  subdirectory afterwards (also on error). It never removes `--probe-dir` or
-  any sibling file.
+  subdirectory afterwards (also on error, and on `SIGTERM`, `SIGINT` or
+  `SIGHUP`, where it removes that subdirectory and exits with 128 plus the
+  signal number). It never removes `--probe-dir` or any sibling file.
 - `report` is pure: it formats that JSON object as the report text. The
   groups, their labels and prefixes, the metrics service name and URL, and the
   journal unit and match text all come from the caller (`--group`,
