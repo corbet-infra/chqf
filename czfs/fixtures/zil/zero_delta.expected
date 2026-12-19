@@ -1,0 +1,12 @@
+group (interval 10 s)                  ZIL commit/s       MB/s write ops/s
+other                                          0.00       0.00        0.0
+group-alpha                                    0.00       0.00        0.0
+POOL TOTAL                                     0.00       0.00        0.0
+top datasets by ZIL commits/s:
+metrics over the interval (its own histograms on metrics.example):
+  WAL fsync: 20/s, mean 15.00 ms; backend commit: 10.0/s, mean 20.00 ms
+pool average write waits over the interval (zpool iostat -l):
+  total 2.50 ms, disk 1.50 ms, sync queue 1.10 ms; write ops/s 456
+200 O_DSYNC writes of 4 KiB, microseconds per write (3 probes):
+111 222 333 
+metrics 'slow sync' lines in the example-unit journal: last 1 h 7, last 24 h 42

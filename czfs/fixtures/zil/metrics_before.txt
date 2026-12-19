@@ -1,0 +1,6 @@
+# synthetic metrics sample
+etcd_disk_wal_fsync_duration_seconds_sum 1.5
+etcd_disk_wal_fsync_duration_seconds_count 100
+etcd_disk_backend_commit_duration_seconds_sum 2.4
+etcd_disk_backend_commit_duration_seconds_count 50
+example_other_metric 1
