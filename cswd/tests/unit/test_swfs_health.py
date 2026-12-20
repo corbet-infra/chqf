@@ -362,7 +362,7 @@ class LdbGovernorTest(unittest.TestCase):
         self.assertEqual(got, ["001221.ldb"])
 
     def test_guard_picks_largest_non_core_and_spares_core(self):
-        procs = [(10, 300.0, "/home/u/cold/bin/weed-4.51-cw2/weed volume"), (11, 120.0, "php /home/u/.mcxPikkumies/pikkumies/bin/pikkumies cron-tick"),
+        procs = [(10, 300.0, "/home/u/cold/bin/weed-4.51-cw2/weed volume"), (11, 120.0, "php /home/u/.agent/bin/agent cron-tick"),
                  (12, 60.0, "python3 hermes worker"), (13, 5.0, "php tiny"), (14, 80.0, "/usr/bin/python3 /home/u/cold/bin/swfs-health.py --port 1"), (15, 200.0, "sshd: u@pts/0"),
                  (16, 90.0, "weed shell -master=x")]
         got = [p for p, _r, _a in sh.guard_victims(procs, {99})]
