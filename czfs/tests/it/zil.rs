@@ -7,6 +7,8 @@ use std::process::Command;
 
 use czfs::zil::{Collected, Group, KstatRow, parse_kstat, parse_metrics, report};
 
+use crate::common;
+
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/zil")
 }
@@ -272,15 +274,15 @@ fn collect_reads_fixtures_through_stubs_and_keeps_sibling_files() {
     let pool_dir = kstat_root.join("example-pool");
     fs::create_dir_all(&pool_dir).expect("kstat dir");
     fs::create_dir_all(probe_dir.join("sub")).expect("probe dir");
-    install_stubs(&stubs);
     fs::write(probe_dir.join("keepme"), "keep me\n").expect("sibling file");
     fs::write(probe_dir.join("sub/f"), "nested\n").expect("nested sibling");
     let fixture = fixtures().join("main/before/objset-0x1");
     fs::copy(&fixture, pool_dir.join("objset-0x1")).expect("copy kstat");
 
-    let output = collect_command(&stubs, &probe_dir, &kstat_root)
-        .output()
-        .expect("run collect");
+    let output = common::run_gated(
+        || install_stubs(&stubs),
+        &mut collect_command(&stubs, &probe_dir, &kstat_root),
+    );
     assert!(
         output.status.success(),
         "collect failed: {}",
@@ -342,14 +344,14 @@ fn failed_collect_keeps_sibling_files_and_never_removes_the_probe_dir() {
     let probe_dir = root.join("probe");
     fs::create_dir_all(&kstat_root).expect("kstat dir");
     fs::create_dir_all(probe_dir.join("sub")).expect("probe dir");
-    install_stubs(&stubs);
     fs::write(probe_dir.join("keepme"), "keep me\n").expect("sibling file");
     fs::write(probe_dir.join("sub/f"), "nested\n").expect("nested sibling");
     fs::set_permissions(&probe_dir, fs::Permissions::from_mode(0o555)).expect("chmod");
 
-    let output = collect_command(&stubs, &probe_dir, &kstat_root)
-        .output()
-        .expect("run collect");
+    let output = common::run_gated(
+        || install_stubs(&stubs),
+        &mut collect_command(&stubs, &probe_dir, &kstat_root),
+    );
     fs::set_permissions(&probe_dir, fs::Permissions::from_mode(0o755)).expect("chmod back");
     assert!(
         !output.status.success(),
@@ -378,26 +380,30 @@ fn signals_during_probe_remove_only_the_probe_subdir_and_exit_128_plus_signal() 
     let marker = root.join("dd.started");
     fs::create_dir_all(kstat_root.join("example-pool")).expect("kstat dir");
     fs::create_dir_all(probe_dir.join("sub")).expect("probe dir");
-    install_stubs(&stubs);
     let sleep = tool_on_path("sleep");
-    write_executable(
-        &stubs.join("dd"),
-        &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$MARKER\"\nexec '{}' 5\n",
-            sleep.display()
-        ),
-    );
+    let mut write_stubs = Some(|| {
+        install_stubs(&stubs);
+        write_executable(
+            &stubs.join("dd"),
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$MARKER\"\nexec '{}' 5\n",
+                sleep.display()
+            ),
+        );
+    });
     fs::write(probe_dir.join("keepme"), "keep me\n").expect("sibling file");
     fs::write(probe_dir.join("sub/f"), "nested\n").expect("nested sibling");
 
     for (signal, expected) in [("TERM", 143), ("INT", 130), ("HUP", 129)] {
         let _ = fs::remove_file(&marker);
-        let child = collect_command(&stubs, &probe_dir, &kstat_root)
-            .env("MARKER", &marker)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("spawn collect");
+        let child = common::spawn_gated(
+            || write_stubs.take().map_or((), |write| write()),
+            collect_command(&stubs, &probe_dir, &kstat_root)
+                .env("MARKER", &marker)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null()),
+        );
         let child_pid = child.id();
         let mut waited = 0;
         while !marker.exists() {
@@ -405,10 +411,11 @@ fn signals_during_probe_remove_only_the_probe_subdir_and_exit_128_plus_signal() 
             std::thread::sleep(std::time::Duration::from_millis(50));
             waited += 1;
         }
-        let kill_status = Command::new("kill")
-            .args([format!("-{signal}"), child_pid.to_string()])
-            .status()
-            .expect("run kill");
+        let kill_status = common::run_gated(
+            || {},
+            Command::new("kill").args([format!("-{signal}"), child_pid.to_string()]),
+        )
+        .status;
         assert!(kill_status.success(), "kill -{signal} failed");
         let status = child.wait_with_output().expect("wait collect");
         assert_eq!(status.status.code(), Some(expected), "signal {signal}");
@@ -439,7 +446,7 @@ fn signals_during_probe_remove_only_the_probe_subdir_and_exit_128_plus_signal() 
             "probe subdirectory removed after {signal}"
         );
         if let Ok(pid) = fs::read_to_string(&marker) {
-            let _ = Command::new("kill").args(["-KILL", pid.trim()]).status();
+            let _ = common::run_gated(|| {}, Command::new("kill").args(["-KILL", pid.trim()]));
         }
     }
     let _ = fs::remove_dir_all(&root);
@@ -454,29 +461,30 @@ fn collect_refuses_a_probe_dir_that_is_missing_a_file_or_root() {
     fs::write(&file, "x").expect("file");
     let missing = root.join("missing");
     for probe in [&missing, &file, Path::new("/")] {
-        let output = Command::new(env!("CARGO_BIN_EXE_czfs"))
-            .args([
-                "zil-sample",
-                "collect",
-                "--seconds",
-                "1",
-                "--pool",
-                "example-pool",
-                "--kstat-root",
-                "/nonexistent",
-                "--metrics-url",
-                "http://metrics.example/metrics",
-                "--metrics-service",
-                "metrics",
-                "--journal-unit",
-                "example-unit",
-                "--journal-match",
-                "slow sync",
-            ])
-            .arg("--probe-dir")
-            .arg(probe)
-            .output()
-            .expect("run collect");
+        let output = common::run_gated(
+            || {},
+            Command::new(env!("CARGO_BIN_EXE_czfs"))
+                .args([
+                    "zil-sample",
+                    "collect",
+                    "--seconds",
+                    "1",
+                    "--pool",
+                    "example-pool",
+                    "--kstat-root",
+                    "/nonexistent",
+                    "--metrics-url",
+                    "http://metrics.example/metrics",
+                    "--metrics-service",
+                    "metrics",
+                    "--journal-unit",
+                    "example-unit",
+                    "--journal-match",
+                    "slow sync",
+                ])
+                .arg("--probe-dir")
+                .arg(probe),
+        );
         assert!(
             !output.status.success(),
             "probe dir {} must be refused",
@@ -520,7 +528,7 @@ fn seconds_validation_matches_the_old_acceptance_and_exit_codes() {
         ("abc", 1),
         ("1.5", 1),
     ] {
-        let output = base(seconds).output().expect("run collect");
+        let output = common::run_gated(|| {}, &mut base(seconds));
         assert_eq!(
             output.status.code(),
             Some(expected),
@@ -531,38 +539,40 @@ fn seconds_validation_matches_the_old_acceptance_and_exit_codes() {
     collected.seconds = 0;
     let json = root.join("zero.json");
     fs::write(&json, serde_json::to_string(&collected).expect("json")).expect("write json");
-    let output = Command::new(env!("CARGO_BIN_EXE_czfs"))
-        .args(["zil-sample", "report", "--input"])
-        .arg(&json)
-        .output()
-        .expect("run report");
+    let output = common::run_gated(
+        || {},
+        Command::new(env!("CARGO_BIN_EXE_czfs"))
+            .args(["zil-sample", "report", "--input"])
+            .arg(&json),
+    );
     assert_eq!(output.status.code(), Some(2));
     for (seconds, expected) in [("0", 2), ("-5", 1), ("+5", 1), ("abc", 1)] {
-        let output = Command::new(env!("CARGO_BIN_EXE_czfs"))
-            .args([
-                "zil-sample",
-                "run",
-                "example-node",
-                seconds,
-                "--ssh",
-                "false",
-                "--pool",
-                "example-pool",
-            ])
-            .arg("--probe-dir")
-            .arg(&probe)
-            .args([
-                "--metrics-url",
-                "http://metrics.example/metrics",
-                "--metrics-service",
-                "metrics",
-                "--journal-unit",
-                "example-unit",
-                "--journal-match",
-                "slow sync",
-            ])
-            .output()
-            .expect("run zil-sample run");
+        let output = common::run_gated(
+            || {},
+            Command::new(env!("CARGO_BIN_EXE_czfs"))
+                .args([
+                    "zil-sample",
+                    "run",
+                    "example-node",
+                    seconds,
+                    "--ssh",
+                    "false",
+                    "--pool",
+                    "example-pool",
+                ])
+                .arg("--probe-dir")
+                .arg(&probe)
+                .args([
+                    "--metrics-url",
+                    "http://metrics.example/metrics",
+                    "--metrics-service",
+                    "metrics",
+                    "--journal-unit",
+                    "example-unit",
+                    "--journal-match",
+                    "slow sync",
+                ]),
+        );
         assert_eq!(
             output.status.code(),
             Some(expected),
@@ -584,38 +594,40 @@ fn run_prints_the_header_and_report_from_the_ssh_command() {
     let received = root.join("stdin.bin");
     let args_log = root.join("args.txt");
     let ssh = root.join("fake-ssh.sh");
-    write_executable(
-        &ssh,
-        &format!(
-            "#!/bin/sh\ncat > '{}'\nprintf '%s\\n%s\\n' \"$1\" \"$2\" > '{}'\ncat '{}'\n",
-            received.display(),
-            args_log.display(),
-            json.display()
-        ),
+    let output = common::run_gated(
+        || {
+            write_executable(
+                &ssh,
+                &format!(
+                    "#!/bin/sh\ncat > '{}'\nprintf '%s\\n%s\\n' \"$1\" \"$2\" > '{}'\ncat '{}'\n",
+                    received.display(),
+                    args_log.display(),
+                    json.display()
+                ),
+            );
+        },
+        Command::new(env!("CARGO_BIN_EXE_czfs"))
+            .args(["zil-sample", "run", "example-node", "5", "--ssh"])
+            .arg(&ssh)
+            .args([
+                "--pool",
+                "example-pool",
+                "--probe-dir",
+                "/example-pool/scratch",
+                "--metrics-url",
+                "http://metrics.example/metrics",
+                "--metrics-service",
+                "metrics",
+                "--journal-unit",
+                "example-unit",
+                "--journal-match",
+                "slow sync",
+                "--group",
+                "other",
+                "--group",
+                "group-alpha=example-pool/apps/alpha",
+            ]),
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_czfs"))
-        .args(["zil-sample", "run", "example-node", "5", "--ssh"])
-        .arg(&ssh)
-        .args([
-            "--pool",
-            "example-pool",
-            "--probe-dir",
-            "/example-pool/scratch",
-            "--metrics-url",
-            "http://metrics.example/metrics",
-            "--metrics-service",
-            "metrics",
-            "--journal-unit",
-            "example-unit",
-            "--journal-match",
-            "slow sync",
-            "--group",
-            "other",
-            "--group",
-            "group-alpha=example-pool/apps/alpha",
-        ])
-        .output()
-        .expect("run zil-sample run");
     assert!(
         output.status.success(),
         "run failed: {}",

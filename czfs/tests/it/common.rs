@@ -55,21 +55,34 @@ pub fn has_action(plan: &Plan, argv: &[&str]) -> bool {
 /// fails with ETXTBSY.
 static EXEC_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Write the stubs with `write` and spawn `command` under the lock, which is released at the fork; the caller owns the
+/// child's standard streams.
+pub fn spawn_gated(
+    write: impl FnOnce(),
+    command: &mut std::process::Command,
+) -> std::process::Child {
+    let gate = EXEC_GATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    write();
+    let child = command.spawn().expect("spawn the gated command");
+    drop(gate);
+    child
+}
+
 /// Write the stubs with `write`, spawn `command` and release the lock at the fork; then wait for the command.
 pub fn run_gated(
     write: impl FnOnce(),
     command: &mut std::process::Command,
 ) -> std::process::Output {
-    let gate = EXEC_GATE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    write();
-    let child = command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn czfs");
-    drop(gate);
-    child.wait_with_output().expect("wait for czfs")
+    let child = spawn_gated(
+        write,
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped()),
+    );
+    child
+        .wait_with_output()
+        .expect("wait for the gated command")
 }
