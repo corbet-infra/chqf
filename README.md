@@ -56,7 +56,7 @@ are never edited by hand):
 static x86_64 Linux binary and its `contrib/` tarball, `gvfs-hide-mounts` as one static x86_64 Linux
 binary, `cjfs` as a tarball of the `cjfs-check-options` script with its licence files, each plus `SHA256SUMS`. A release is tagged `<program>-v<version>`, the version being the one in
 the program's `Cargo.toml` (`cswd/tools/swfs-tool/Cargo.toml`, `czfs/Cargo.toml`,
-`gvfs-hide-mounts/Cargo.toml`, `cjfs/VERSION`). The collections
+`gvfs-hide-mounts/Cargo.toml`, `cjfs/package.json`). The collections
 are not published to a registry; they are installed from a git commit:
 
 ```sh

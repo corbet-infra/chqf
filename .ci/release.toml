@@ -24,7 +24,7 @@ linux-x86_64 = ["czfs-v{version}-x86_64-unknown-linux-musl", "czfs-contrib-v{ver
 [[program]]
 name = "cjfs"
 kind = "binary"
-version = "cjfs/VERSION"
+version = "cjfs/package.json"
 platforms = ["linux-x86_64"]
 build = ["ccid", "check", "--repo", ".", "--check", "cjfs-release-build"]
 

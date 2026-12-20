@@ -1,0 +1,6 @@
+{
+  "name": "cjfs",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The version of the cjfs release (read by cidr; nothing here is an npm package)."
+}
