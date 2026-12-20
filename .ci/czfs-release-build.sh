@@ -7,6 +7,8 @@
 #                 0:0, mtime fixed to the commit time, so two builds give equal bytes.
 # The version and the output directory come from the release run; promotion adds SHA256SUMS.
 set -euo pipefail
+# File modes in the contrib tarball follow the umask of whoever builds: fix it, so that two machines give equal bytes.
+umask 022
 : "${CIDR_RELEASE_DIR:?run by cidr release build}"
 : "${CIDR_RELEASE_VERSION:?run by cidr release build}"
 target=x86_64-unknown-linux-musl
