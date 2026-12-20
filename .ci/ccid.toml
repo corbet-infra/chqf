@@ -66,10 +66,17 @@ commands = [
 ]
 cache_tools = [["rustc", "-vV"], ["cargo", "--version"]]
 
+
+# --- cjfs --------------------------------------------------------------------------------------------------------------------
+# The moved-in checker's own tests (fixtures only; needs jq and yq on PATH).
+[checks.cjfs]
+kind = "commands"
+commands = [["bash", "cjfs/tests/run.sh"]]
+
 [jobs.verify]
 scheduler = "forgejo"
 runs_on = "linux"
-checks = ["czfs-rust", "czfs-contrib", "crfs-fixtures", "cswd-test", "cswd-unit", "gvfs-hide-mounts-rust"]
+checks = ["czfs-rust", "czfs-contrib", "crfs-fixtures", "cswd-test", "cswd-unit", "gvfs-hide-mounts-rust", "cjfs"]
 workflow = "ci"
 command = ["ccid:run-declared-checks"]
 
@@ -99,8 +106,16 @@ cache = false
 
 # The cswd release builds SeaweedFS (Go) beside swfs-tool: the job's runtime names the Go toolchain; the Rust one stays the runner's.
 # uv runs the crfs fixture test that needs jinja2 and pyyaml.
+# The cjfs release is a tarball of the cjfs-check-options script with its licence files (a script, not a binary), built
+# only when a release is dispatched. The tag is cjfs-v<version>.
+[checks.cjfs-release-build]
+kind = "commands"
+commands = [["bash", ".ci/cjfs-release-build.sh"]]
+# never cached: a cached check sees only its declared environment, and the release run hands over CIDR_RELEASE_*
+cache = false
+
 [runtime]
-tools = ["go", "uv"]
+tools = ["go", "uv", "jq", "yq"]   # nixpkgs attributes; jq and the Python yq for the cjfs test
 
 [toolchain]
 
