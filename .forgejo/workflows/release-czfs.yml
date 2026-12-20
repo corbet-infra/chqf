@@ -5,11 +5,11 @@
 # Steps that run the repository's code hold no credential; the other steps hold the job token and run only our own binary (see docs/pipeline.md).
 # The last job holds no key and only starts the host unit `release-publish@<commit>`; what this run builds before it is the CI check,
 # and the unit, which holds the keys, verifies the commit itself (signed by an allowed key, on main, CI green) and publishes the channels.
-name: release
+name: release-czfs
 on:
   workflow_dispatch:
 concurrency:
-  group: ccid-release-${{ github.ref }}
+  group: ccid-release-czfs-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   preflight:
@@ -126,7 +126,7 @@ jobs:
           CIDR_FORGE_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          "$CIDR_BIN" release preflight --repo . --program 'cswd'
+          "$CIDR_BIN" release preflight --repo . --program 'czfs'
   build:
     needs: [preflight]
     runs-on: linux
@@ -249,7 +249,7 @@ jobs:
               *[Tt][Oo][Kk][Ee][Nn]*|*[Ss][Ee][Cc][Rr][Ee][Tt]*|*[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]*|*[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll]*|*[Pp][Rr][Ii][Vv][Aa][Tt][Ee]_[Kk][Ee][Yy]*|*[Aa][Pp][Ii]_[Kk][Ee][Yy]*) unset "$name" ;;
             esac
           done
-          exec "$CIDR_BIN" release build --repo . --program 'cswd' --out "$RUNNER_TEMP/build"
+          exec "$CIDR_BIN" release build --repo . --program 'czfs' --out "$RUNNER_TEMP/build"
       # ccid-role: fetch
       - name: Hand over the build
         uses: actions/upload-artifact@v3
@@ -382,7 +382,7 @@ jobs:
           CIDR_FORGE_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          "$CIDR_BIN" release upload --repo . --program 'cswd' --from "$RUNNER_TEMP/build"
+          "$CIDR_BIN" release upload --repo . --program 'czfs' --from "$RUNNER_TEMP/build"
   promote:
     needs: [upload]
     if: ${{ !cancelled() && needs.upload.result == 'success' && github.ref == 'refs/heads/main' }}
@@ -498,7 +498,7 @@ jobs:
           CIDR_FORGE_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          "$CIDR_BIN" release stage --repo . --program 'cswd' --work "$RUNNER_TEMP/promote"
+          "$CIDR_BIN" release stage --repo . --program 'czfs' --work "$RUNNER_TEMP/promote"
       # ccid-role: code
       - name: Seal
         run: |
@@ -509,14 +509,14 @@ jobs:
               *[Tt][Oo][Kk][Ee][Nn]*|*[Ss][Ee][Cc][Rr][Ee][Tt]*|*[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]*|*[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll]*|*[Pp][Rr][Ii][Vv][Aa][Tt][Ee]_[Kk][Ee][Yy]*|*[Aa][Pp][Ii]_[Kk][Ee][Yy]*) unset "$name" ;;
             esac
           done
-          exec "$CIDR_BIN" release seal --repo . --program 'cswd' --work "$RUNNER_TEMP/promote"
+          exec "$CIDR_BIN" release seal --repo . --program 'czfs' --work "$RUNNER_TEMP/promote"
       # ccid-role: holder
       - name: Promote
         env:
           CIDR_FORGE_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          "$CIDR_BIN" release promote --repo . --program 'cswd' --work "$RUNNER_TEMP/promote"
+          "$CIDR_BIN" release promote --repo . --program 'czfs' --work "$RUNNER_TEMP/promote"
   handoff:
     needs: [upload, promote]
     if: ${{ !cancelled() && needs.promote.result == 'success' && github.ref == 'refs/heads/main' }}
