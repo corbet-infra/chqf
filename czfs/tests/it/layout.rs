@@ -136,3 +136,15 @@ fn a_wrong_sector_size_fails() {
             .any(|check| check.field == "sectorSize" && !check.ok)
     );
 }
+
+/// The old `table_json="$(sfdisk --json "$resolved" 2>/dev/null)"` left an empty string when sfdisk failed, which the
+/// script reported as FAIL and exit 1 (never a pass, never a skip). The port returns the error of a failed `sfdisk`.
+#[test]
+fn a_failing_sfdisk_is_an_error_not_a_skip_and_not_a_pass() {
+    use czfs::layout::{CommandSfdisk, PartitionTables};
+    let device = std::env::temp_dir().join(format!("czfs-layout-device-{}", std::process::id()));
+    std::fs::write(&device, b"").expect("a plain file stands in for the device");
+    let read = CommandSfdisk::with_program("/nonexistent/czfs-no-sfdisk").read(&device);
+    let _ = std::fs::remove_file(&device);
+    assert!(matches!(read, Err(czfs::Error::Command { .. })), "{read:?}");
+}

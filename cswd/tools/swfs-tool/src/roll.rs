@@ -294,6 +294,35 @@ mod tests {
     }
 
     #[test]
+    fn a_probe_whose_first_stage_failed_is_never_healthy() {
+        // The old `ans ... "printf ... | weed shell"` probe: when the ansible call or the weed shell behind it failed, the
+        // greps found no `filers` line and the check read as unhealthy (the greps ran under pipefail, so the roll stopped
+        // and said so). An empty answer, an ansible failure text and a spawn failure all stop the roll the same way, before
+        // the roll and after a box.
+        for dead in [
+            "",
+            "box-0 | UNREACHABLE! => {\"unreachable\": true}\n",
+            "failed to run ./run: No such file or directory (os error 2)",
+        ] {
+            let mut f = Fixture::new();
+            f.runner.shell_outputs = [dead].map(str::to_owned).into();
+            let targets = ["box-0".to_owned()];
+            assert_eq!(f.run(&targets, false), 1, "{dead:?}");
+            assert!(f.runner.playbook_calls.is_empty(), "{dead:?}");
+            assert_eq!(f.errs, vec!["not healthy before the roll; nothing changed"]);
+
+            let mut f = Fixture::new();
+            f.runner.shell_outputs = [HEALTHY, dead].map(str::to_owned).into();
+            f.runner.playbook_outputs = vec![playbook_ok(0)].into();
+            let targets = ["box-0".to_owned(), "box-1".to_owned()];
+            assert_eq!(f.run(&targets, false), 1, "{dead:?}");
+            assert_eq!(f.runner.playbook_calls.len(), 1, "{dead:?}");
+            assert_eq!(f.errs, vec!["STOP: cluster not healthy after box-0"]);
+            assert!(!f.outs.contains(&"roll done".to_owned()));
+        }
+    }
+
+    #[test]
     fn unhealthy_after_box1_stops_before_box2() {
         let mut f = Fixture::new();
         f.runner.shell_outputs = [HEALTHY, SICK].map(str::to_owned).into();
