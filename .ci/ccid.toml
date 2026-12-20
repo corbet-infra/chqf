@@ -53,10 +53,23 @@ commands = [["cargo", "test", "--locked", "--manifest-path", "cswd/tools/swfs-to
 kind = "commands"
 commands = [["python3", "-m", "unittest", "discover", "-s", "cswd/tests/unit"]]
 
+# --- gvfs-hide-mounts --------------------------------------------------------------------------------------------
+# The moved-in crate's fmt, test and clippy, in the czfs-rust form above. rustfmt.toml in the package
+# keeps the byte-for-byte source (moved from infra) fmt-clean, and Cargo.toml's [lints.clippy] allows
+# the two deliberate constructs clippy would otherwise flag under -D warnings.
+[checks.gvfs-hide-mounts-rust]
+kind = "commands"
+commands = [
+  ["cargo", "fmt", "--manifest-path", "gvfs-hide-mounts/Cargo.toml", "--all", "--", "--check"],
+  ["cargo", "test", "--locked", "--manifest-path", "gvfs-hide-mounts/Cargo.toml"],
+  ["cargo", "clippy", "--all-targets", "--locked", "--manifest-path", "gvfs-hide-mounts/Cargo.toml", "--", "-D", "warnings"],
+]
+cache_tools = [["rustc", "-vV"], ["cargo", "--version"]]
+
 [jobs.verify]
 scheduler = "forgejo"
 runs_on = "linux"
-checks = ["czfs-rust", "czfs-contrib", "crfs-fixtures", "cswd-test", "cswd-unit"]
+checks = ["czfs-rust", "czfs-contrib", "crfs-fixtures", "cswd-test", "cswd-unit", "gvfs-hide-mounts-rust"]
 workflow = "ci"
 command = ["ccid:run-declared-checks"]
 
@@ -73,6 +86,14 @@ cache = false
 [checks.czfs-release-build]
 kind = "commands"
 commands = [["bash", ".ci/czfs-release-build.sh"]]
+# never cached: a cached check sees only its declared environment, and the release run hands over CIDR_RELEASE_*
+cache = false
+
+# The gvfs-hide-mounts release is one static Linux binary (x86_64, musl: gvfs-hide-mounts), built only when a
+# release is dispatched. The tag is gvfs-hide-mounts-v<version>.
+[checks.gvfs-hide-mounts-release-build]
+kind = "commands"
+commands = [["bash", ".ci/gvfs-hide-mounts-release-build.sh"]]
 # never cached: a cached check sees only its declared environment, and the release run hands over CIDR_RELEASE_*
 cache = false
 

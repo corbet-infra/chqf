@@ -13,6 +13,7 @@ its own directory, its own licence files and its own manifest.
 | `czfs` | Rust crate: library and command | Converges the shape of ZFS datasets and the ownership of their files, resets instance disks and checks a partition layout read-only. A pass only prints a plan; it acts only with `--apply`. Ships helper scripts for scheduled snapshots, pool scrub health and per-group views | [`czfs/`](czfs/) (`src/`, `contrib/`, [`docs/`](czfs/docs/)) | the infrastructure repository reads the helper scripts of `contrib/` as files at a version tag |
 | `crfs` | Ansible collection `corbet.crfs` | RustFS (an S3-compatible, erasure-coded object store) as rootless `systemd --user` units on unprivileged accounts, with a TLS leaf per node, bucket and user setup, and an account quota watch | [`crfs/`](crfs/) (`roles/`, `playbooks/`, `scripts/`, `tests/`) | the infrastructure repository's playbooks, installed as a git collection pinned by commit |
 | `cswd` | Ansible collection `corbet.cswd`, with the Rust command `swfs-tool` | SeaweedFS as rootless `systemd --user` units with mutual TLS on unprivileged accounts, a filer watchdog and a health report per box. `swfs-tool` runs the rolling apply and judges an S3 gateway by outcome | [`cswd/`](cswd/) (`roles/`, `playbooks/`, `tools/swfs-tool/`, `patches/`) | the infrastructure repository's playbooks (git collection pinned by commit); `swfs-tool` and the patched SeaweedFS archive as release files (version and checksum) |
+| `gvfs-hide-mounts` | Rust command (std only) | Tags every mount of a configured filesystem type with `x-gvfs-hide` in `/run/mount/utab`, so it never shows as an ejectable Device in Thunar/Nautilus. Moved in from infra `pkgs/gvfs-hide-mounts/` byte for byte (one unit test appended) | [`gvfs-hide-mounts/`](gvfs-hide-mounts/) (`src/`) | the infrastructure repository fetches the released static binary by version and checksum (`lib/gvfs-hide-mounts-pin.json`) |
 
 ## History
 
@@ -46,10 +47,14 @@ are never edited by hand):
 | `czfs` | `cargo fmt`, `cargo test` and `cargo clippy` of the crate; the test scripts of `contrib/` (stand-ins for `zfs` and `curl`; no pool needed) |
 | `crfs` | the two fixture tests (`tests/fixture/`) |
 | `cswd` | the tests of the `swfs-tool` crate (a fake S3 and a fake runner; no network) and the Python unit tests of the helper scripts |
+| `gvfs-hide-mounts` | `cargo fmt`, `cargo test` and `cargo clippy` of the crate |
 
-Only `cswd` has a release. It is built when it is dispatched, never on a commit: `swfs-tool` as one
-static x86_64 Linux binary and the SeaweedFS archive with our patches, plus `SHA256SUMS`. A release is
-tagged `cswd-v<version>`, the version being the one in `cswd/tools/swfs-tool/Cargo.toml`. The collections
+`cswd`, `czfs` and `gvfs-hide-mounts` have releases. They are built when dispatched, never on a commit:
+`swfs-tool` as one static x86_64 Linux binary and the SeaweedFS archive with our patches, `czfs` as one
+static x86_64 Linux binary and its `contrib/` tarball, `gvfs-hide-mounts` as one static x86_64 Linux
+binary, each plus `SHA256SUMS`. A release is tagged `<program>-v<version>`, the version being the one in
+the program's `Cargo.toml` (`cswd/tools/swfs-tool/Cargo.toml`, `czfs/Cargo.toml`,
+`gvfs-hide-mounts/Cargo.toml`). The collections
 are not published to a registry; they are installed from a git commit:
 
 ```sh
@@ -62,4 +67,4 @@ ansible-galaxy collection install 'git+https://git.corbet.ch/corbet-infra/chqf.g
 The packages do not share one licence, so there is no licence file at the root. Each package states its
 terms in its own directory: `czfs/` is LGPL-3.0-only with the LGPL-3.0 linking exception (`LICENSE`,
 `LICENSE.md`, `LICENSES/`); `crfs/` and `cswd/` are LGPL-3.0-or-later (`LICENSE`, with the GPL text in
-`COPYING`).
+`COPYING`); `gvfs-hide-mounts/` is MIT (`LICENSE`).
