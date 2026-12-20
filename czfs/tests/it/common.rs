@@ -49,3 +49,27 @@ pub fn argvs(plan: &Plan) -> Vec<Vec<String>> {
 pub fn has_action(plan: &Plan, argv: &[&str]) -> bool {
     plan.actions.iter().any(|action| action.argv == argv)
 }
+
+/// One process-wide lock from the write of a stub executable until the fork that runs it. A thread that forks while
+/// another still holds a stub open for writing hands the child a copy of that descriptor, and the exec of the stub then
+/// fails with ETXTBSY.
+static EXEC_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Write the stubs with `write`, spawn `command` and release the lock at the fork; then wait for the command.
+pub fn run_gated(
+    write: impl FnOnce(),
+    command: &mut std::process::Command,
+) -> std::process::Output {
+    let gate = EXEC_GATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    write();
+    let child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn czfs");
+    drop(gate);
+    child.wait_with_output().expect("wait for czfs")
+}

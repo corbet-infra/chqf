@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The ownership reconcile goes on after one error, as `reconcile.sh` did: a walk error and a failed `chown` or `chmod` each cost one `czfs: skipped:` line, the pass ends with `czfs: skipped N error(s)` and exits 0. `Fs::mis_owned` returns a `Walk` (paths and skipped errors), `Action` has a `tolerant` flag and `Plan::run` returns the skipped errors.
+
 ## 0.1.1 (first binary release)
 
 - The first release published as files: the static `czfs` binary and the `contrib/` helper scripts as one tarball (the version 0.1.0 tag was a tag of the source only). No change of behaviour.

@@ -13,6 +13,10 @@ use crate::error::{Error, Result};
 pub struct Action {
     /// The argv, program first.
     pub argv: Vec<String>,
+    /// Whether a failure of this action is skipped rather than fatal: the
+    /// pass logs it and goes on with the next action. Only the ownership
+    /// actions are tolerant, as `reconcile.sh` was.
+    pub tolerant: bool,
 }
 
 impl Action {
@@ -24,6 +28,19 @@ impl Action {
     {
         Self {
             argv: argv.into_iter().map(Into::into).collect(),
+            tolerant: false,
+        }
+    }
+
+    /// An action whose failure costs one logged line, not the rest of the plan.
+    pub fn tolerant<I, S>(argv: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self {
+            tolerant: true,
+            ..Self::new(argv)
         }
     }
 
@@ -124,11 +141,20 @@ impl Plan {
     }
 
     /// Run every action in order through `runner`.
-    pub fn run(&self, runner: &dyn Runner) -> Result<()> {
+    ///
+    /// A failing action stops the run, except a [tolerant](Action::tolerant)
+    /// one: its error is returned as one line in the `Ok` list and the run
+    /// goes on with the next action.
+    pub fn run(&self, runner: &dyn Runner) -> Result<Vec<String>> {
+        let mut skipped = Vec::new();
         for action in &self.actions {
-            runner.run(action)?;
+            match runner.run(action) {
+                Ok(()) => {}
+                Err(error) if action.tolerant => skipped.push(error.to_string()),
+                Err(error) => return Err(error),
+            }
         }
-        Ok(())
+        Ok(skipped)
     }
 }
 

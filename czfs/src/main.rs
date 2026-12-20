@@ -281,7 +281,11 @@ fn plan_converge(decl_path: &Path, state_path: &Path, apply: bool) -> Result<()>
     let zfs = FixtureZfs::new(&state);
     let fs = FixtureFs::new(&state);
     let converged = czfs::converge(&decl, &zfs, &fs, &hostname(), now())?;
-    print_plan(&converged.plan, apply)
+    print_plan(
+        &converged.plan,
+        apply,
+        Some(&converged.report.ownership.skipped),
+    )
 }
 
 fn plan_reset_command(instance: &str, state_path: &Path, apply: bool) -> Result<()> {
@@ -295,7 +299,7 @@ fn plan_reset_command(instance: &str, state_path: &Path, apply: bool) -> Result<
     let fs = FixtureFs::new(&state);
     let mut log = cdrv::EventLog::new(hostname(), cdrv::Source::Czfs, 1);
     let plan = plan_reset(&disk, CLEAN, &zfs, &fs, &mut log, now())?;
-    print_plan(&plan, apply)
+    print_plan(&plan, apply, None)
 }
 
 fn zil_collect(options: &CollectOptions) -> Result<()> {
@@ -356,7 +360,13 @@ fn zil_run(options: &RemoteOptions) -> Result<()> {
     Ok(())
 }
 
-fn print_plan(plan: &Plan, apply: bool) -> Result<()> {
+/// Print the plan and, with `apply`, run it.
+///
+/// `planning_skips` is `Some` for a convergence pass: the errors planning
+/// tolerated (as `reconcile.sh` did). Each is one `czfs: skipped:` line, each
+/// tolerated `chown` or `chmod` failure adds one, and the pass ends with one
+/// `czfs: skipped N error(s)` line. Tolerated errors leave the exit status 0.
+fn print_plan(plan: &Plan, apply: bool, planning_skips: Option<&[String]>) -> Result<()> {
     for action in &plan.actions {
         println!("{}", action.render());
     }
@@ -367,14 +377,25 @@ fn print_plan(plan: &Plan, apply: bool) -> Result<()> {
         })?;
         eprintln!("{line}");
     }
+    let mut skipped = 0_usize;
+    for line in planning_skips.unwrap_or_default() {
+        eprintln!("czfs: skipped: {line}");
+        skipped += 1;
+    }
     if apply {
-        plan.run(&CommandRunner)?;
+        for line in plan.run(&CommandRunner)? {
+            eprintln!("czfs: skipped: {line}");
+            skipped += 1;
+        }
         eprintln!("czfs: applied {} action(s)", plan.actions.len());
     } else {
         eprintln!(
             "czfs: {} action(s) planned; nothing runs without --apply",
             plan.actions.len()
         );
+    }
+    if planning_skips.is_some() {
+        eprintln!("czfs: skipped {skipped} error(s)");
     }
     Ok(())
 }

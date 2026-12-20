@@ -75,7 +75,8 @@ Behaviour:
 - With `--apply`, the actions run in order through `CommandRunner` and the
   summary is `czfs: applied N action(s)`.
 - An error is printed as `czfs: <error>` and the process exits non-zero;
-  success exits zero.
+  success exits zero. A tolerated ownership error (see "Differences from
+  `reconcile.sh`") is not such an error: it exits zero.
 - `plan reset` fails with an unknown-instance error when the state file has no
   binding for that instance.
 
@@ -213,6 +214,33 @@ Convergence rules:
 - Absent or non-directory paths are reported and never created. A malformed
   mode fails the whole pass before any action is planned.
 
+Differences from `reconcile.sh` (the ownership half):
+
+- `reconcile.sh` ran with `set -u` only, on purpose: a file that vanished
+  mid-walk, or briefly returned `EACCES` against one path, had to cost one
+  logged line and not abort convergence for every other declared root and
+  leaf. `czfs` keeps that rule. What is tolerated, each costing one line on
+  standard error and nothing else:
+  - a directory the walk cannot list, an entry it cannot read, and a path it
+    cannot `lstat` (other than one that is simply gone), and a declared root or
+    leaf that cannot be examined at all. The walk goes on with the remaining
+    entries, roots and leaves;
+  - a failed `chown -h` (for example on a path that vanished after the walk;
+    `chown` itself still changes every other path in that one call) and a
+    failed `chmod`. The plan goes on with the remaining actions.
+- Each tolerated error is printed as `czfs: skipped: <error>` (a walk error
+  while the plan is made, a `chown` or `chmod` error while it runs). A pass
+  of `plan converge` ends with one more line, `czfs: skipped N error(s)`,
+  where N counts those lines; it is `0` when nothing was skipped. The old
+  script was silent about walk errors; this line is new.
+- Exit status: a pass that tolerated errors still exits `0`, as the old script
+  did (its last line is `LOG "done"`). The configuration checks keep their
+  codes: `1` for a declaration or state file that is missing, unreadable or
+  invalid, `2` for a usage error (the old script's `2` was an unknown
+  argument). Everything else is unchanged: a failing `zfs set` (the shape
+  half, which `reconcile.sh` never did) stops the plan at that action and
+  exits `1`, and a malformed mode still fails the pass before any action.
+
 ## State document (`--state`)
 
 Top-level object; every key is optional and defaults to empty.
@@ -273,7 +301,7 @@ features.
 | `layout::PartitionTables`, `layout::CommandSfdisk`, `SfdiskTable`, `TableRead` | trait/structs | partition-table observation; `CommandSfdisk` runs `sfdisk --json` |
 | `layout::LayoutReport`, `TargetReport`, `Check` | structs | the verification result |
 | `zfs::Zfs`, `zfs::CommandZfs`, `ZfsJson`, `PropertyValue`, `PropertyMap`, `PropertySets` | trait/structs | ZFS observation; `CommandZfs` runs `zfs get -j -p [-r]` and `zfs list -j` |
-| `fs::Fs`, `fs::RealFs`, `fs::FileMeta` | trait/structs | filesystem observation through `lstat` |
+| `fs::Fs`, `fs::RealFs`, `fs::FileMeta`, `fs::Walk` | trait/structs | filesystem observation through `lstat`; a walk returns its mis-owned paths and its skipped errors |
 | `plan::Action`, `plan::Plan`, `plan::Runner`, `plan::CommandRunner` | structs/trait | one argv, a list of actions plus events, and the executor |
 | `fixture::FixtureState`, `FixtureMeta`, `FixtureZfs`, `FixtureFs`, `FixtureTables`, `RecordingRunner` | structs | fixture-backed observations and a recording runner |
 | `units::parse_size` | fn | parse a ZFS size (`32K`, `1M`, `4096`, `1T`, ...) into bytes |

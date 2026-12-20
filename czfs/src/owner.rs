@@ -4,6 +4,11 @@
 //! nested app leaf, which must therefore run later), then leaves shallowest
 //! first so the most specific declaration wins. `chown` is mis-owned-only and
 //! always `-h`; `chmod` is the top directory only, never `-R`.
+//!
+//! Like `reconcile.sh` (`set -u` only, on purpose), one unreadable path costs
+//! one logged line and never the pass: a walk error is recorded in
+//! [`OwnershipReport::skipped`], and the `chown` and `chmod` actions are
+//! [tolerant](crate::plan::Action::tolerant).
 
 use std::path::{Path, PathBuf};
 
@@ -24,6 +29,10 @@ pub struct OwnershipReport {
     pub absent: Vec<PathBuf>,
     /// Paths declared `reconcile = false`, reported and never touched.
     pub carve_outs: Vec<PathBuf>,
+    /// One line per path the planning could not read (a directory or entry the
+    /// walk failed on, a root that could not be examined). Each cost that one
+    /// path; every other root and leaf was planned as usual.
+    pub skipped: Vec<String>,
 }
 
 /// One ownership or mode change.
@@ -142,7 +151,15 @@ fn reconcile_one(
         return Ok(());
     }
 
-    let Some(metadata) = fs.meta(path)? else {
+    let metadata = match fs.meta(path) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            // reconcile.sh: "unreadable via stat -- skip".
+            report.skipped.push(error.to_string());
+            return Ok(());
+        }
+    };
+    let Some(metadata) = metadata else {
         report.absent.push(path.to_path_buf());
         plan.emit(log.emit(
             at,
@@ -179,7 +196,9 @@ fn reconcile_one(
     let mut changed = false;
 
     if recursive {
-        let paths = fs.mis_owned(path, owned.uid, owned.gid, prune)?;
+        let walk = fs.mis_owned(path, owned.uid, owned.gid, prune);
+        report.skipped.extend(walk.skipped);
+        let paths = walk.paths;
         if !paths.is_empty() {
             let mut argv = vec!["chown".to_owned(), "-h".to_owned(), wanted.clone()];
             argv.extend(
@@ -187,7 +206,7 @@ fn reconcile_one(
                     .iter()
                     .map(|candidate| candidate.display().to_string()),
             );
-            plan.push(Action::new(argv));
+            plan.push(Action::tolerant(argv));
             report.changes.push(OwnershipChange {
                 path: path.to_path_buf(),
                 field: "owner",
@@ -211,7 +230,7 @@ fn reconcile_one(
             changed = true;
         }
     } else if (metadata.uid, metadata.gid) != (owned.uid, owned.gid) {
-        plan.push(Action::new([
+        plan.push(Action::tolerant([
             "chown".to_owned(),
             "-h".to_owned(),
             wanted.clone(),
@@ -241,7 +260,7 @@ fn reconcile_one(
 
     if metadata.permissions() != mode {
         let desired_mode = format!("{mode:04o}");
-        plan.push(Action::new([
+        plan.push(Action::tolerant([
             "chmod".to_owned(),
             desired_mode.clone(),
             shown.clone(),

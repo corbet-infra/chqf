@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::decl::parse_mode;
 use crate::disks::InstanceDisk;
 use crate::error::Result;
-use crate::fs::{FileMeta, Fs};
+use crate::fs::{FileMeta, Fs, Walk};
 use crate::layout::{PartitionTables, SfdiskTable, TableRead};
 use crate::plan::{Action, Runner};
 use crate::zfs::{PropertyMap, PropertySets, Zfs, ZfsJson};
@@ -147,13 +147,7 @@ impl Fs for FixtureFs<'_> {
         }))
     }
 
-    fn mis_owned(
-        &self,
-        root: &Path,
-        uid: u32,
-        gid: u32,
-        prune: &[PathBuf],
-    ) -> Result<Vec<PathBuf>> {
+    fn mis_owned(&self, root: &Path, uid: u32, gid: u32, prune: &[PathBuf]) -> Walk {
         let root_text = root.display().to_string();
         let mut found = Vec::new();
         for (path, recorded) in &self.state.paths {
@@ -169,7 +163,10 @@ impl Fs for FixtureFs<'_> {
             }
         }
         found.sort();
-        Ok(found)
+        Walk {
+            paths: found,
+            skipped: Vec::new(),
+        }
     }
 }
 

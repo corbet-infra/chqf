@@ -176,54 +176,111 @@ fn a_malformed_mode_fails_the_pass_before_any_action() {
     assert!(matches!(error, czfs::Error::Declaration(_)));
 }
 
-/// The old `find ... | xargs -0r chown -h` ran without pipefail (reconcile.sh says so): a failed walk or a failed chown
-/// cost one log line and the pass went on, ending 0. The port is stricter on purpose: the first failing stage stops the
-/// pass with an error, so a half-converged tree is never reported as done.
-struct FailingWalk<'a>(FixtureFs<'a>);
+/// `reconcile.sh` ran with `set -u` only, on purpose: a path that vanished mid-walk or returned EACCES "must cost this
+/// run ONE logged line, not abort convergence for every OTHER declared root/leaf". The port keeps that rule: a walk error
+/// and a failed chown or chmod each cost one line, and the pass goes on.
+///
+/// A walk that cannot read anything beneath one root, and finds the rest as the fixture records it.
+struct FailingWalk<'a> {
+    inner: FixtureFs<'a>,
+    root: &'static str,
+}
 
 impl czfs::Fs for FailingWalk<'_> {
     fn meta(&self, path: &std::path::Path) -> czfs::Result<Option<czfs::fs::FileMeta>> {
-        self.0.meta(path)
+        self.inner.meta(path)
     }
 
     fn mis_owned(
         &self,
         root: &std::path::Path,
-        _uid: u32,
-        _gid: u32,
-        _prune: &[std::path::PathBuf],
-    ) -> czfs::Result<Vec<std::path::PathBuf>> {
-        Err(czfs::Error::Io {
-            path: root.to_path_buf(),
-            source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
-        })
+        uid: u32,
+        gid: u32,
+        prune: &[std::path::PathBuf],
+    ) -> czfs::fs::Walk {
+        if root == std::path::Path::new(self.root) {
+            return czfs::fs::Walk {
+                paths: Vec::new(),
+                skipped: vec![format!("{}: Permission denied", root.display())],
+            };
+        }
+        self.inner.mis_owned(root, uid, gid, prune)
     }
 }
 
+/// Both the root `/tank/media` and the leaf `/tank/apps/data` drift in owner and mode.
+fn drifted_state() -> FixtureState {
+    let mut state = common::state();
+    state
+        .paths
+        .get_mut("/tank/media")
+        .expect("fixture path")
+        .mode = "0755".to_owned();
+    let data = state
+        .paths
+        .get_mut("/tank/apps/data")
+        .expect("fixture path");
+    data.uid = 0;
+    data.gid = 0;
+    data.mode = "0755".to_owned();
+    state
+}
+
 #[test]
-fn a_walk_that_fails_fails_the_pass_before_any_action() {
-    let state = common::state();
-    let error = czfs::converge(
+fn a_walk_error_in_root_a_leaves_root_b_converged() {
+    let state = drifted_state();
+    let converged = czfs::converge(
         &common::declaration(),
         &FixtureZfs::new(&state),
-        &FailingWalk(FixtureFs::new(&state)),
+        &FailingWalk {
+            inner: FixtureFs::new(&state),
+            root: "/tank/media",
+        },
         "example-host",
         common::at(),
     )
-    .expect_err("a failed walk must fail the pass");
-    assert!(matches!(error, czfs::Error::Io { .. }), "{error}");
+    .expect("a failed walk does not fail the pass");
+
+    assert_eq!(
+        converged.report.ownership.skipped,
+        ["/tank/media: Permission denied"],
+        "one line for the one error"
+    );
+    // root A (the failed walk): its top-directory mode is still converged
+    assert!(common::has_action(
+        &converged.plan,
+        &["chmod", "2750", "/tank/media"]
+    ));
+    // root B (the leaf): fully converged, owner and mode
+    assert!(common::has_action(
+        &converged.plan,
+        &["chown", "-h", "3002:3002", "/tank/apps/data"]
+    ));
+    assert!(common::has_action(
+        &converged.plan,
+        &["chmod", "0750", "/tank/apps/data"]
+    ));
+    assert!(
+        converged
+            .plan
+            .actions
+            .iter()
+            .all(|action| action.tolerant || action.argv[0] == "zfs"),
+        "every ownership action is tolerant"
+    );
 }
 
-/// Fails every `chown` and records every action it was handed.
-struct FailingChown(std::cell::RefCell<Vec<String>>);
+/// Fails the `chown` that names the vanished path, runs the rest, and records every action it was handed.
+struct VanishingPath(std::cell::RefCell<Vec<String>>);
 
-impl czfs::Runner for FailingChown {
+impl czfs::Runner for VanishingPath {
     fn run(&self, action: &czfs::Action) -> czfs::Result<()> {
         self.0.borrow_mut().push(action.render());
-        if action.argv.first().map(String::as_str) == Some("chown") {
+        if action.argv.iter().any(|arg| arg == "/tank/media/archive") {
             return Err(czfs::Error::Command {
                 command: action.render(),
-                message: "Operation not permitted".to_owned(),
+                message: "cannot access '/tank/media/archive': No such file or directory"
+                    .to_owned(),
             });
         }
         Ok(())
@@ -231,37 +288,68 @@ impl czfs::Runner for FailingChown {
 }
 
 #[test]
-fn a_failing_chown_stops_the_plan_at_that_action() {
-    let mut state = common::state();
-    // a mode drift on the same root plans its chmod after the chown
-    state
-        .paths
-        .get_mut("/tank/media")
-        .expect("fixture path")
-        .mode = "0755".to_owned();
+fn a_vanished_path_during_chown_costs_one_line_and_the_other_actions_run() {
+    let state = drifted_state();
     let converged = converge(&state);
-    let first_chown = converged
+    let planned = converged.plan.actions.len();
+    let failing = converged
         .plan
         .actions
         .iter()
-        .position(|action| action.argv.first().map(String::as_str) == Some("chown"))
-        .expect("the fixture plans a chown");
+        .position(|action| action.argv.iter().any(|arg| arg == "/tank/media/archive"))
+        .expect("the fixture plans the chown of the archive");
     assert!(
-        converged.plan.actions.len() > first_chown + 1,
-        "the fixture plans an action after the chown, or the test proves nothing"
+        planned > failing + 1,
+        "an action is planned after the failing chown, or the test proves nothing"
     );
-    let runner = FailingChown(Default::default());
-    let error = converged
+
+    let runner = VanishingPath(Default::default());
+    let skipped = converged
         .plan
         .run(&runner)
-        .expect_err("a failing chown must fail the run");
-    assert!(matches!(error, czfs::Error::Command { .. }), "{error}");
+        .expect("a failed chown does not fail the run");
+
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert!(skipped[0].contains("/tank/media/archive"), "{skipped:?}");
     assert_eq!(
         runner.0.borrow().len(),
-        first_chown + 1,
-        "nothing runs after the failed chown: {:?}",
+        planned,
+        "every action ran, those after the failed chown included: {:?}",
         runner.0.borrow()
     );
+    assert!(
+        runner
+            .0
+            .borrow()
+            .iter()
+            .any(|line| line == "chown -h 3002:3002 /tank/apps/data"),
+        "the other root's chown ran: {:?}",
+        runner.0.borrow()
+    );
+}
+
+/// Only the ownership actions are tolerant: a failing `zfs set` still stops the run at that action.
+#[test]
+fn a_failing_action_that_is_not_tolerant_still_stops_the_plan() {
+    let mut plan = Plan::new();
+    plan.push(czfs::Action::new(["zfs", "set", "a=b", "example/one"]));
+    plan.push(czfs::Action::new(["zfs", "set", "a=b", "example/two"]));
+    struct FailFirst(std::cell::RefCell<usize>);
+    impl czfs::Runner for FailFirst {
+        fn run(&self, action: &czfs::Action) -> czfs::Result<()> {
+            *self.0.borrow_mut() += 1;
+            Err(czfs::Error::Command {
+                command: action.render(),
+                message: "failed".to_owned(),
+            })
+        }
+    }
+    let runner = FailFirst(Default::default());
+    let error = plan
+        .run(&runner)
+        .expect_err("a strict action fails the run");
+    assert!(matches!(error, czfs::Error::Command { .. }), "{error}");
+    assert_eq!(*runner.0.borrow(), 1, "nothing runs after the failure");
 }
 
 /// The old `jq ... "$CFG" | while read` loops: a `.roots` that is not an object, or a root without its uid, made the jq stage
