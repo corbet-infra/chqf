@@ -70,5 +70,5 @@ pub fn operator(bucket: &str, p: &crate::config::Provider, cred: &str) -> Result
         b = b.endpoint(e);
     }
     b = b.region(p.region.as_deref().unwrap_or("us-east-1"));
-    Ok(Operator::new(b).map_err(|e| e.to_string())?.finish())
+    Operator::new(b).map_err(|e| e.to_string())
 }
