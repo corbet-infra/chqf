@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The wanted partition layout",
+  "description": "chqf/czfs/src/layout.rs LayoutDecl, checked read-only by `czfs layout verify`.",
+  "type": "object",
+  "properties": {
+    "toleranceMiB": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "targets": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "type": "string",
+            "pattern": "^/dev/"
+          },
+          "sectorSize": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "partitions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "typeGuid": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f-]{36}$"
+                },
+                "sizeMiB": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "name",
+                "typeGuid",
+                "sizeMiB"
+              ]
+            }
+          }
+        },
+        "required": [
+          "device",
+          "partitions"
+        ]
+      }
+    }
+  },
+  "required": [
+    "targets"
+  ]
+}

@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The storage declaration czfs converges",
+  "description": "chqf/czfs/src/decl.rs; rendered by the Nix side, names and numbers only.",
+  "type": "object",
+  "properties": {
+    "classes": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "recordsize": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "compression": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "properties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "datasets": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "class": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "children": {
+            "enum": [
+              "ignore",
+              "inherit",
+              "reconcile"
+            ]
+          }
+        }
+      },
+      "propertyNames": {
+        "pattern": "^[^/]+(/.+)?$"
+      }
+    },
+    "reconciler": {
+      "type": "object",
+      "properties": {
+        "roots": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "uid": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "gid": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "mode": {
+                "type": "string",
+                "pattern": "^[0-7]{4}$"
+              },
+              "reconcile": {
+                "type": "boolean"
+              },
+              "recurse": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "uid",
+              "gid",
+              "mode"
+            ]
+          },
+          "propertyNames": {
+            "pattern": "^/"
+          }
+        },
+        "leaves": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "uid": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "gid": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "mode": {
+                "type": "string",
+                "pattern": "^[0-7]{4}$"
+              },
+              "reconcile": {
+                "type": "boolean"
+              },
+              "recurse": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "uid",
+              "gid",
+              "mode"
+            ]
+          },
+          "propertyNames": {
+            "pattern": "^/"
+          }
+        },
+        "prune": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^/"
+          }
+        }
+      }
+    }
+  }
+}

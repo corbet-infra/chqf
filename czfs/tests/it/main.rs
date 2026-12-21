@@ -9,6 +9,7 @@ mod guard;
 mod layout;
 mod owner;
 mod save;
+mod schemas;
 mod shape;
 mod zfs;
 mod zil;
