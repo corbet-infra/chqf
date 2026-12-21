@@ -7,6 +7,16 @@ nothing is installed outside the account's home directory. The box basics (inven
 leaf) come from the sibling collection [cpmd](https://git.corbet.ch/corbet-infra/cpmd), which this collection depends on
 (`corbet.cpmd >= 0.1.0` in `galaxy.yml`).
 
+## Status: retired cld tier
+
+This collection and its SeaweedFS patches operated the `cld` cold-storage S3 tier on rented unprivileged seedbox
+accounts, as rootless `systemd --user` units with mutual TLS, erasure coding, a filer with a local leveldb2 store,
+and box-local health and maintenance guards (`swfs-health`, `swfs-filerwatch`, `swfs-maint`). MEGA S4 has supplanted
+the `cld` tier as the active S3 backend, so the `cld` cluster is retired; the roles, playbooks, patches, and tests
+in this collection are preserved intact here for reference or a future redeploy. Outside the retired `cld` cluster,
+`tools/swfs-tool` (`verify-s3`) remains in active use for verifying a local S3 gateway by outcome, and the
+`pmd_account` role/playbook remains usable on any kept rented seedbox account, such as the `vcld` tier.
+
 ## What it does
 
 The `seaweedfs_volume` role installs a pinned, checksummed `weed` release and manages four SeaweedFS services as

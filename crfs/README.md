@@ -10,6 +10,12 @@ uses `become`.
 The collection contains two roles (`rustfs`, `quotawatch`), seven playbook files, standard-library Python helper
 scripts and two fixture tests. It ships no Ansible modules or plugins.
 
+## Status: retired cld tier
+
+This collection served the earlier RustFS generation of the `cld` cold-storage tier on rented seedbox accounts,
+before the tier moved to SeaweedFS (`corbet.cswd`) and was later supplanted by MEGA S4 as the active S3 backend.
+All roles, playbooks, helper scripts, and fixture tests are preserved intact here for reference or redeploy.
+
 | Role | Purpose |
 |---|---|
 | `rustfs` | Pinned, checksummed RustFS binary; TLS leaf per node; `systemd --user` unit; distributed endpoint list over an inventory group; readiness waits; start/restart/drain tasks; optional wedge watchdog |
