@@ -18,8 +18,9 @@ uid/gid) in the Nix declaration. The ownership reconciler is a port of
 ## The `czfs` command
 
 ```text
-czfs plan converge --decl <PATH> --state <PATH> [--apply]
+czfs plan converge --decl <PATH> [--state <PATH>] [--zfs <PATH>] [--apply]
 czfs plan reset <INSTANCE> --state <PATH> [--apply]
+czfs layout verify --decl <PATH> [--sfdisk <PATH>]
 czfs zil-sample collect --pool <POOL> --probe-dir <DIR> --metrics-url <URL> --metrics-service <NAME> --journal-unit <UNIT> --journal-match <TEXT> [--group <LABEL=PREFIX>]... [--seconds <N>] [--kstat-root <PATH>]
 czfs zil-sample report [--input <PATH>]
 czfs zil-sample run <MACHINE> [SECONDS] --ssh <COMMAND> --pool <POOL> --probe-dir <DIR> --metrics-url <URL> --metrics-service <NAME> --journal-unit <UNIT> --journal-match <TEXT> [--group <LABEL=PREFIX>]... [--kstat-root <PATH>]
@@ -29,8 +30,11 @@ czfs guard-proof
 | Command | Argument | Type | Required | Default | Meaning |
 | --- | --- | --- | --- | --- | --- |
 | `plan converge` | `--decl` | path | yes | — | the nixstorage-style declaration, as JSON |
-| `plan converge` | `--state` | path | yes | — | recorded ZFS and filesystem observations |
+| `plan converge` | `--state` | path | no | — | recorded ZFS and filesystem observations; without it, live `zfs` and filesystem observations are used |
+| `plan converge` | `--zfs` | string | no | `zfs` | path or program name for `zfs` when `--state` is absent |
 | `plan converge` | `--apply` | flag | no | off | execute the planned actions |
+| `layout verify` | `--decl` | path | yes¹ | — | the nixstorage.layout JSON file |
+| `layout verify` | `--sfdisk` | string | no | `sfdisk` | path or program name for `sfdisk` |
 | `plan reset` | `<INSTANCE>` | string | yes | — | the instance whose disk to reset |
 | `plan reset` | `--state` | path | yes | — | recorded observations and the instance disk binding |
 | `plan reset` | `--apply` | flag | no | off | execute the planned actions |
@@ -60,10 +64,15 @@ czfs guard-proof
 | all | `-V`, `--version` | flag | no | — | print the version and exit |
 | all | `help [COMMAND]...` | subcommand | no | — | print help for a command |
 
-The planning commands read no environment variables and the crate defines no
-cargo features. `zil-sample` and `guard-proof` run system tools through
-`PATH` (`zpool`, `curl`, `dd`, `journalctl`, `date`, `id`, `chattr`, `mount`,
-`umount`, `mountpoint`).
+¹ `layout verify --decl` may be omitted when `NIXSTORAGE_LAYOUT_VERIFY_CONFIG`
+names the file.
+
+`plan converge` reads no environment variables. `layout verify` reads
+`NIXSTORAGE_LAYOUT_VERIFY_CONFIG` as the default for `--decl`. The crate
+defines no cargo features. `zil-sample` and `guard-proof` run system tools
+through `PATH` (`zpool`, `curl`, `dd`, `journalctl`, `date`, `id`, `chattr`,
+`mount`, `umount`, `mountpoint`). Live `plan converge` runs `zfs` (`--zfs`)
+and filesystem observation; `layout verify` runs `sfdisk` (`--sfdisk`).
 
 Behaviour:
 
@@ -140,6 +149,15 @@ Volume-root guard proof (`guard-proof`, root only):
 # Plan convergence from the synthetic fixtures; nothing is executed.
 czfs plan converge --decl fixtures/declaration.json --state fixtures/state.json
 
+# Plan convergence against the live host (`zfs` on PATH, real filesystem);
+# `--zfs <PATH>` picks another program. Nothing runs without `--apply`.
+czfs plan converge --decl <PATH> [--apply]
+
+# Verify live partition tables, read-only. Prints PASS/FAIL/SKIP lines and
+# exits 0 on match or skip, 1 on drift. `--decl` may come from
+# $NIXSTORAGE_LAYOUT_VERIFY_CONFIG.
+czfs layout verify --decl <PATH>
+
 # Plan a reset of one instance to its @clean snapshot.
 czfs plan reset example-vm --state fixtures/state.json
 
@@ -147,10 +165,21 @@ czfs plan reset example-vm --state fixtures/state.json
 czfs plan reset example-vm --state fixtures/state.json --apply
 ```
 
-The `--state` document carries what a live host would report: `zfs get -j`,
-`zfs list -j`, `lstat`-like path entries and the instance disk bindings. A
-deployment produces it from its own host and instance table; the fixture in
-`fixtures/state.json` is the shape with synthetic names.
+With `--state`, the document carries what a live host would report:
+`zfs get -j`, `zfs list -j`, `lstat`-like path entries and the instance disk
+bindings. A deployment produces it from its own host and instance table; the
+fixture in `fixtures/state.json` is the shape with synthetic names. Without
+`--state`, `plan converge` observes the live host instead: `CommandZfs`
+(`zfs get -j` / `zfs list -j`) and `RealFs`; the planned actions are the same
+and still run only with `--apply`.
+
+Layout verification (`layout verify`) is strictly read-only: it prints one
+`PASS` / `FAIL` / `SKIP` line per check to standard output (including
+`SKIP  <name>: device not attached` for an absent device and
+`SKIP  no layout targets declared` for an empty declaration), emits each
+event as one JSON line to standard error, and exits `0` when every attached
+target matches (or is skipped) and `1` on drift. It never executes a write
+action.
 
 ## Declaration document (`--decl`)
 
@@ -331,8 +360,9 @@ The library emits these event names through `cdrv::EventLog`, with source
 
 ## Layout declaration
 
-Layout verification is a library interface only; the binary has no layout
-subcommand. `LayoutDecl` is a JSON document:
+Layout verification is available both as a library function and as the
+read-only `czfs layout verify` subcommand (see "The `czfs` command").
+`LayoutDecl` is a JSON document:
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -434,7 +464,7 @@ test.
 
 ## Run, release and deployment
 
-Run: `cargo run --release -- plan converge --decl <PATH> --state <PATH>` (a plan only; see above). The `contrib/` scripts run as they are. Version 0.1.0 is a tag of the source; the first binary release is 0.1.1 (one static binary plus the `contrib/` scripts as a tarball). A release follows the family's rule: one static binary plus `SHA256SUMS` on the release page, and a deployment pins its version and checksum without compiling. See [CHANGELOG.md](CHANGELOG.md).
+Run: `cargo run --release -- plan converge --decl <PATH>` for a live plan, or with `--state <PATH>` for a recorded one (a plan only; see above). The `contrib/` scripts run as they are. Version 0.1.0 is a tag of the source; the first binary release is 0.1.1 (one static binary plus the `contrib/` scripts as a tarball). A release follows the family's rule: one static binary plus `SHA256SUMS` on the release page, and a deployment pins its version and checksum without compiling. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Further reading
 

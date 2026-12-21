@@ -200,3 +200,266 @@ fn config_errors_keep_their_codes() {
     assert_eq!(output.status.code(), Some(2), "{:?}", stderr_lines(&output));
     std::fs::remove_dir_all(&dir).expect("cleanup");
 }
+
+fn stdout_lines(output: &Output) -> Vec<String> {
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn stdout_text(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr_text(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// Live `plan converge` without `--state`: a stub `zfs` on PATH plus a real
+/// temp directory for `RealFs` (mode mismatch on purpose). Dry run only:
+/// the exact `zfs set` and `chmod` actions are printed, nothing executes.
+#[test]
+fn live_converge_without_state_plans_drift_without_executing() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = scratch("live");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).expect("stub dir");
+    let log = dir.join("calls.log");
+
+    let data = dir.join("data");
+    std::fs::create_dir_all(&data).expect("data dir");
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).expect("data mode");
+    let meta = std::fs::metadata(&data).expect("data meta");
+
+    let decl = serde_json::json!({
+        "classes": {
+            "appdata": {
+                "recordsize": "32K",
+                "compression": "zstd",
+                "properties": { "atime": "off" }
+            }
+        },
+        "datasets": {
+            "tank/example": { "class": "appdata" }
+        },
+        "reconciler": {
+            "leaves": {
+                data.display().to_string(): {
+                    "uid": meta.uid(),
+                    "gid": meta.gid(),
+                    "mode": "0700"
+                }
+            }
+        }
+    });
+    let decl_file = dir.join("decl.json");
+    std::fs::write(&decl_file, decl.to_string()).expect("decl");
+
+    // One dataset agreeing on compression/atime, drifting on recordsize
+    // (inherited, wrong size) so exactly one `zfs set` is planned.
+    let zfs_json = dir.join("zfs-get.json");
+    std::fs::write(
+        &zfs_json,
+        serde_json::json!({
+            "datasets": {
+                "tank/example": {
+                    "properties": {
+                        "recordsize": { "value": "128K", "source": "inherited from tank" },
+                        "compression": { "value": "zstd", "source": "local" },
+                        "atime": { "value": "off", "source": "local" }
+                    }
+                }
+            }
+        })
+        .to_string(),
+    )
+    .expect("zfs json");
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_czfs"));
+    command
+        .env("PATH", inherited_path(&bin))
+        .env("CZFS_STUB_LOG", &log)
+        .env("CZFS_STUB_ZFS_JSON", &zfs_json)
+        .args(["plan", "converge", "--decl"])
+        .arg(&decl_file);
+    let output = common::run_gated(
+        || {
+            write_stub(
+                &bin,
+                "zfs",
+                "case \"$*\" in\n  *get*) cat \"$CZFS_STUB_ZFS_JSON\" ;;\n  *) exit 0 ;;\nesac",
+            );
+            write_stub(&bin, "chmod", "exit 0");
+            write_stub(&bin, "chown", "exit 0");
+        },
+        &mut command,
+    );
+
+    let stdout = stdout_lines(&output);
+    let calls: Vec<String> = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(
+        stdout
+            .iter()
+            .any(|line| line == "zfs set recordsize=32K tank/example"),
+        "exact zfs set planned: {stdout:?}"
+    );
+    assert!(
+        stdout
+            .iter()
+            .any(|line| line.contains("chmod 0700") && line.contains("data")),
+        "exact chmod planned: {stdout:?}"
+    );
+    assert!(
+        calls.iter().any(|call| call.contains("get")),
+        "stub zfs was queried: {calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|call| call.contains("set")),
+        "dry run executes no zfs set: {calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|call| call.starts_with("chmod")),
+        "dry run executes no chmod: {calls:?}"
+    );
+}
+
+fn run_layout(name: &str, decl_json: &str) -> Output {
+    let dir = scratch(name);
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).expect("stub dir");
+    let log = dir.join("calls.log");
+    let decl_file = dir.join("layout.json");
+    std::fs::write(&decl_file, decl_json).expect("layout decl");
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_czfs"));
+    command
+        .env("PATH", inherited_path(&bin))
+        .env("CZFS_STUB_LOG", &log)
+        .env_remove("NIXSTORAGE_LAYOUT_VERIFY_CONFIG")
+        .args(["layout", "verify", "--decl"])
+        .arg(&decl_file);
+    let output = common::run_gated(|| {}, &mut command);
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+    output
+}
+
+#[test]
+fn layout_verify_empty_targets_skips_and_exits_zero() {
+    let output = run_layout("layout-empty", r#"{"targets":{}}"#);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        stdout_text(&output).contains("SKIP"),
+        "{}",
+        stdout_text(&output)
+    );
+    assert!(
+        stderr_text(&output).contains("layout.verified"),
+        "{}",
+        stderr_text(&output)
+    );
+}
+
+#[test]
+fn layout_verify_via_env_var_skips_and_exits_zero() {
+    let dir = scratch("layout-env");
+    let decl_file = dir.join("layout.json");
+    std::fs::write(&decl_file, r#"{"targets":{}}"#).expect("layout decl");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_czfs"));
+    command
+        .env_remove("NIXSTORAGE_LAYOUT_VERIFY_CONFIG")
+        .env("NIXSTORAGE_LAYOUT_VERIFY_CONFIG", &decl_file)
+        .args(["layout", "verify"]);
+    let output = common::run_gated(|| {}, &mut command);
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout_text(&output).contains("SKIP"));
+    assert!(stderr_text(&output).contains("layout.verified"));
+}
+
+#[test]
+fn layout_verify_invalid_device_prefix_fails_and_exits_one() {
+    let output = run_layout(
+        "layout-bad",
+        r#"{"targets":{"bad":{"device":"/dev/sdz","partitions":[]}}}"#,
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stdout_text(&output).contains("FAIL"),
+        "{}",
+        stdout_text(&output)
+    );
+    assert!(
+        stderr_text(&output).contains("layout.drift"),
+        "{}",
+        stderr_text(&output)
+    );
+}
+
+#[test]
+fn layout_verify_absent_device_skips_and_exits_zero() {
+    let output = run_layout(
+        "layout-absent",
+        r#"{"targets":{"missing":{"device":"/dev/disk/by-id/nonexistent-synthetic-test-dev","partitions":[]}}}"#,
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        stdout_text(&output).contains("SKIP"),
+        "{}",
+        stdout_text(&output)
+    );
+    assert!(
+        stdout_text(&output).contains("device not attached"),
+        "{}",
+        stdout_text(&output)
+    );
+}
+
+#[test]
+fn layout_verify_sfdisk_flag_is_accepted_without_invoking_stub_for_absent_device() {
+    // The absent `/dev/disk/by-*` device is skipped before `sfdisk` runs, so
+    // pointing `--sfdisk` at a stub that would fail still exits 0 and the
+    // stub is never called. This covers the flag wiring without real `/dev`.
+    let dir = scratch("layout-sfdisk");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).expect("stub dir");
+    let log = dir.join("calls.log");
+    let decl_file = dir.join("layout.json");
+    std::fs::write(
+        &decl_file,
+        r#"{"targets":{"missing":{"device":"/dev/disk/by-id/nonexistent-synthetic-test-dev","partitions":[]}}}"#,
+    )
+    .expect("layout decl");
+    let sfdisk_stub = bin.join("sfdisk");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_czfs"));
+    command
+        .env("PATH", inherited_path(&bin))
+        .env("CZFS_STUB_LOG", &log)
+        .env_remove("NIXSTORAGE_LAYOUT_VERIFY_CONFIG")
+        .args(["layout", "verify", "--decl"])
+        .arg(&decl_file)
+        .arg("--sfdisk")
+        .arg(&sfdisk_stub);
+    let output = common::run_gated(
+        || {
+            write_stub(&bin, "sfdisk", "exit 1");
+        },
+        &mut command,
+    );
+    let calls = std::fs::read_to_string(&log).unwrap_or_default();
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(stdout_text(&output).contains("SKIP"));
+    assert!(
+        calls.is_empty(),
+        "stub sfdisk must not run for an absent device: {calls:?}"
+    );
+}

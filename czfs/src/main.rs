@@ -10,9 +10,10 @@ use clap::{Parser, Subcommand};
 
 use czfs::disks::{CLEAN, plan_reset};
 use czfs::fixture::{FixtureFs, FixtureState, FixtureZfs};
+use czfs::layout::{CommandSfdisk, LayoutDecl};
 use czfs::plan::{CommandRunner, Plan};
 use czfs::zil::{CollectOptions, Group, RemoteOptions, SecondsError};
-use czfs::{Declaration, Error, Result};
+use czfs::{CommandZfs, Declaration, Error, RealFs, Result};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -32,6 +33,11 @@ enum Command {
         #[command(subcommand)]
         command: PlanCommand,
     },
+    /// Verify live partition tables against a layout declaration.
+    Layout {
+        #[command(subcommand)]
+        command: LayoutCommand,
+    },
     /// Sample the synchronous-write load of a ZFS pool.
     ZilSample {
         #[command(subcommand)]
@@ -48,9 +54,12 @@ enum PlanCommand {
         /// The nixstorage-style declaration, as JSON.
         #[arg(long)]
         decl: PathBuf,
-        /// Recorded zfs and filesystem observations.
+        /// Recorded zfs and filesystem observations; without it, live `zfs` and filesystem observations are used.
         #[arg(long)]
-        state: PathBuf,
+        state: Option<PathBuf>,
+        /// Path or program name for `zfs` when `--state` is absent.
+        #[arg(long, default_value = "zfs")]
+        zfs: String,
         /// Execute the plan. Without it, only the commands are printed.
         #[arg(long)]
         apply: bool,
@@ -65,6 +74,19 @@ enum PlanCommand {
         /// Execute the plan. Without it, only the commands are printed.
         #[arg(long)]
         apply: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum LayoutCommand {
+    /// Verify live partition tables against a nixstorage.layout declaration (read-only).
+    Verify {
+        /// The nixstorage.layout JSON file (or $NIXSTORAGE_LAYOUT_VERIFY_CONFIG).
+        #[arg(long, env = "NIXSTORAGE_LAYOUT_VERIFY_CONFIG")]
+        decl: PathBuf,
+        /// Path or program name for `sfdisk`.
+        #[arg(long, default_value = "sfdisk")]
+        sfdisk: String,
     },
 }
 
@@ -182,8 +204,13 @@ fn resolve_groups(specs: &[String]) -> std::result::Result<Vec<Group>, ExitCode>
 fn run() -> Result<ExitCode> {
     match Cli::parse().command {
         Command::Plan { command } => match command {
-            PlanCommand::Converge { decl, state, apply } => {
-                plan_converge(&decl, &state, apply)?;
+            PlanCommand::Converge {
+                decl,
+                state,
+                zfs,
+                apply,
+            } => {
+                plan_converge(&decl, state.as_deref(), &zfs, apply)?;
                 Ok(ExitCode::SUCCESS)
             }
             PlanCommand::Reset {
@@ -194,6 +221,9 @@ fn run() -> Result<ExitCode> {
                 plan_reset_command(&instance, &state, apply)?;
                 Ok(ExitCode::SUCCESS)
             }
+        },
+        Command::Layout { command } => match command {
+            LayoutCommand::Verify { decl, sfdisk } => layout_verify(&decl, &sfdisk),
         },
         Command::ZilSample { command } => match *command {
             ZilCommand::Collect {
@@ -275,17 +305,78 @@ fn run() -> Result<ExitCode> {
     }
 }
 
-fn plan_converge(decl_path: &Path, state_path: &Path, apply: bool) -> Result<()> {
+fn plan_converge(
+    decl_path: &Path,
+    state_path: Option<&Path>,
+    zfs_program: &str,
+    apply: bool,
+) -> Result<()> {
     let decl: Declaration = read_json(decl_path, "declaration")?;
-    let state: FixtureState = read_json(state_path, "state")?;
-    let zfs = FixtureZfs::new(&state);
-    let fs = FixtureFs::new(&state);
-    let converged = czfs::converge(&decl, &zfs, &fs, &hostname(), now())?;
+    let converged = match state_path {
+        Some(state_path) => {
+            let state: FixtureState = read_json(state_path, "state")?;
+            let zfs = FixtureZfs::new(&state);
+            let fs = FixtureFs::new(&state);
+            czfs::converge(&decl, &zfs, &fs, &hostname(), now())?
+        }
+        None => czfs::converge(
+            &decl,
+            &CommandZfs::with_program(zfs_program),
+            &RealFs,
+            &hostname(),
+            now(),
+        )?,
+    };
     print_plan(
         &converged.plan,
         apply,
         Some(&converged.report.ownership.skipped),
     )
+}
+
+fn layout_verify(decl_path: &Path, sfdisk_program: &str) -> Result<ExitCode> {
+    let decl: LayoutDecl = read_json(decl_path, "layout declaration")?;
+    let tables = CommandSfdisk::with_program(sfdisk_program);
+    let mut log = cdrv::EventLog::new(hostname(), cdrv::Source::from_name(cdrv::Source::CZFS), 1);
+    let (plan, report) = czfs::layout::verify(&decl, &tables, &mut log, now())?;
+
+    if decl.targets.is_empty() {
+        println!("SKIP  no layout targets declared");
+    } else {
+        for target in &report.targets {
+            if target.skipped {
+                println!("SKIP  {}: device not attached", target.name);
+                continue;
+            }
+            for check in &target.checks {
+                let verdict = if check.ok { "PASS" } else { "FAIL" };
+                match check.partition {
+                    Some(partition) => println!(
+                        "{verdict}  {} partition {partition} {}: {}",
+                        target.name, check.field, check.detail
+                    ),
+                    None => println!(
+                        "{verdict}  {} {}: {}",
+                        target.name, check.field, check.detail
+                    ),
+                }
+            }
+        }
+    }
+
+    for event in &plan.events {
+        let line = serde_json::to_string(event).map_err(|error| Error::Json {
+            what: "event".to_owned(),
+            source: error,
+        })?;
+        eprintln!("{line}");
+    }
+
+    Ok(if report.ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 fn plan_reset_command(instance: &str, state_path: &Path, apply: bool) -> Result<()> {
