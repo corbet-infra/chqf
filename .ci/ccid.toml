@@ -25,6 +25,9 @@ cache_tools = [["rustc", "-vV"], ["cargo", "--version"]]
 kind = "commands"
 commands = [
   ["bash", "czfs/contrib/znapzend/znapzend-bootstrap.test.sh"],
+  ["bash", "czfs/contrib/znapzend/znapzend-sync.test.sh"],
+  ["bash", "czfs/contrib/znapzend/znapzend-slot.test.sh"],
+  ["bash", "czfs/contrib/znapzend/znapzend-proof.test.sh"],
   ["bash", "czfs/contrib/scrub/zpool-scrub-health.test.sh"],
   ["bash", "czfs/contrib/views/office-view-mount.test.sh"],
   ["bash", "czfs/contrib/textfiles/o11y-zpool-textfile.test.sh"],

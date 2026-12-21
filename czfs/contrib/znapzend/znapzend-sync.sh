@@ -23,6 +23,7 @@ set -euo pipefail
 
 manifest=${1:?usage: znapzend-sync.sh MANIFEST}
 dry=${ZNAPZEND_SYNC_DRYRUN:-0}
+pools=${ZNAPZEND_POOLS:-"solid blackhole"}
 prefix=org.znapzend
 
 log() { echo "znapzend pre-start: $*"; }
@@ -44,7 +45,8 @@ trap 'rm -f -- "$work/plans" "$work/live" "$work/live.err"; rmdir -- "$work"' EX
 
 # Read 1: every dataset that stores a plan. src_plan is the key a plan cannot do without; -s local leaves inherited and received values out.
 log "reading the stored plans"
-zfs get -H -s local -r -t filesystem,volume -o name "$prefix:src_plan" solid blackhole > "$work/plans"
+read -r -a pool_list <<<"$pools"
+zfs get -H -s local -r -t filesystem,volume -o name "$prefix:src_plan" "${pool_list[@]}" > "$work/plans"
 declare -A stored=()
 while IFS= read -r ds; do
   [ -n "$ds" ] && stored[$ds]=1
