@@ -13,6 +13,7 @@ mod identities;
 mod parse;
 mod reconcile_s3;
 mod roll;
+mod roll_run;
 mod runner;
 mod secret;
 mod sig;
@@ -55,6 +56,14 @@ enum Cmd {
         /// Path or name of the versitygw binary.
         #[arg(long, default_value = "versitygw")]
         versitygw: PathBuf,
+    },
+    /// Systemd wrapper around `roll`: supersede live rolls, write .rolled/.stopped markers, and chain newer main commits.
+    RollRun {
+        /// Run as ExecCondition of swfs-roll-fetch@ (exit 0 free, 1 superseded, 255 dead lock).
+        #[arg(long)]
+        fetch_guard: bool,
+        /// Exact 40-hex commit id to roll or guard.
+        commit: String,
     },
     /// Rolling apply of the volume playbook, one box at a time, each box followed by the cluster check.
     Roll {
@@ -295,6 +304,7 @@ fn main() {
             }
         },
         Cmd::ReconcileS3 { buckets, versitygw } => reconcile_s3::run_cli(&buckets, &versitygw),
+        Cmd::RollRun { fetch_guard, commit } => roll_run::run_cli(&commit, fetch_guard),
         Cmd::Roll { check, boxes } => match resolve_root(cli.root) {
             Ok(root) => cmd_roll(&root, boxes, check),
             Err(e) => {

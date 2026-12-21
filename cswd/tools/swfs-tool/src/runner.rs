@@ -170,6 +170,22 @@ pub fn is_commit(version: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// The collection name of a `requirements.yml` entry: the last path segment of a plain repo URL (`.../crfs.git` -> `crfs`, with any `.git` suffix stripped), or, for a monorepo subdirectory fragment URL (`.../chqf.git#/crfs` or `.../chqf.git#/crfs/`), the last segment of the fragment.
+pub fn collection_label(url: &str) -> &str {
+    if let Some((_repo, fragment)) = url.split_once('#') {
+        let fragment = fragment.trim_matches('/');
+        fragment.rsplit('/').next().unwrap_or(fragment)
+    } else {
+        let segment = url.rsplit('/').next().unwrap_or(url);
+        segment.strip_suffix(".git").unwrap_or(segment)
+    }
+}
+
+/// The git remote of a `requirements.yml` entry: the URL without any `#...` fragment (a `#/<subdir>` pin names a directory inside the repository, not a different remote).
+pub fn git_remote_url(url: &str) -> &str {
+    url.split('#').next().unwrap_or(url)
+}
+
 /// Reinstall the collections of `requirements.yml` into this checkout's own untracked `collections/` on EVERY run, and print the
 /// commit each one is taken from. Since 2026-11-04 the file pins every collection by commit (a bump of a pin is a commit of this repository,
 /// and a commit under ansible/ starts the roll deploy, the operator runbook): the pinned id is printed as it is. An entry that still
@@ -179,12 +195,7 @@ pub fn refresh_collections(ansible_dir: &Path, out: &mut dyn FnMut(&str)) -> Res
     let req = std::fs::read_to_string(ansible_dir.join("requirements.yml"))
         .map_err(|e| format!("cannot read requirements.yml: {e}"))?;
     for pin in parse_requirements(&req) {
-        let name = pin
-            .url
-            .rsplit('/')
-            .next()
-            .unwrap_or(&pin.url)
-            .trim_end_matches(".git");
+        let name = collection_label(&pin.url);
         if is_commit(&pin.version) {
             out(&format!("collection {name} @ {} (pinned)", pin.version));
             continue;
@@ -194,8 +205,9 @@ pub fn refresh_collections(ansible_dir: &Path, out: &mut dyn FnMut(&str)) -> Res
         } else {
             pin.version.as_str()
         };
+        let remote = git_remote_url(&pin.url);
         let o = Command::new("git")
-            .args(["ls-remote", &pin.url, &format!("refs/heads/{branch}")])
+            .args(["ls-remote", remote, &format!("refs/heads/{branch}")])
             .output()
             .map_err(|e| format!("git ls-remote {}: {e}", pin.url))?;
         let text = String::from_utf8_lossy(&o.stdout);
@@ -295,7 +307,7 @@ pub mod fake {
 mod pin_tests {
     use super::*;
 
-    const SAMPLE: &str = "---\n# comment\ncollections:\n  - name: https://git.example.org/org/cpmd.git\n    type: git\n    version: 5dc1f60d455dad9d396db47f7a8b4885445792e4\n  - name: https://git.corbet.ch/corbet-infra/crfs.git\n    type: git\n    version: main\n  - name: https://git.corbet.ch/corbet-infra/cswd.git\n    type: git\n";
+    const SAMPLE: &str = "---\n# comment\ncollections:\n  - name: https://git.example.org/org/cpmd.git\n    type: git\n    version: 5dc1f60d455dad9d396db47f7a8b4885445792e4\n  - name: https://git.example.org/org/chqf.git#/crfs\n    type: git\n    version: main\n  - name: https://git.example.org/org/chqf.git#/cswd/\n    type: git\n";
 
     #[test]
     fn parses_name_and_version_pairs() {
@@ -334,6 +346,23 @@ mod pin_tests {
             "corbet.cswd.seaweedfs_volume"
         );
         assert_eq!(playbook_or_default(Some("/x/y.yml".to_owned())), "/x/y.yml");
+    }
+
+    #[test]
+    fn collection_labels_cover_plain_and_fragment_urls() {
+        assert_eq!(collection_label("https://git.example.org/org/crfs.git"), "crfs");
+        assert_eq!(collection_label("https://git.example.org/org/cpmd.git"), "cpmd");
+        assert_eq!(collection_label("https://git.example.org/org/chqf.git#/crfs"), "crfs");
+        assert_eq!(collection_label("https://git.example.org/org/chqf.git#/cswd/"), "cswd");
+        assert_eq!(collection_label("https://git.example.org/org/chqf.git#/a/b/c"), "c");
+        assert_eq!(collection_label("https://git.example.org/org/chqf.git#/a/b/"), "b");
+    }
+
+    #[test]
+    fn git_remote_urls_drop_the_fragment() {
+        assert_eq!(git_remote_url("https://git.example.org/org/crfs.git"), "https://git.example.org/org/crfs.git");
+        assert_eq!(git_remote_url("https://git.example.org/org/chqf.git#/crfs"), "https://git.example.org/org/chqf.git");
+        assert_eq!(git_remote_url("https://git.example.org/org/chqf.git#/cswd/"), "https://git.example.org/org/chqf.git");
     }
 
     #[test]
