@@ -1,6 +1,8 @@
 //! Event catalogue conformance and byte-equal `cevt` codec compatibility.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::process::{Command, Output};
 
 use cdrv::{Event as CdrvEvent, SectorSize, Severity};
 
@@ -191,10 +193,11 @@ fn fixture_events_are_byte_equal_through_legacy_and_cloudevents_codec() {
             Severity::Error => saw_error = true,
         }
 
-        // Exact serialization path used by `czfs/src/main.rs` (`print_plan`).
-        let stderr_line = serde_json::to_string(event).expect("czfs serializes event");
+        // The legacy wire shape `czfs/src/main.rs` prints by default is the
+        // `to_legacy()` conversion exercised below.
 
-        let cloud_json = stderr_line.clone();
+        let cloud_json =
+            serde_json::to_string(event).expect("cevt::Event serializes as CloudEvents 1.0 JSON");
         assert!(
             serde_json::from_str::<serde_json::Value>(&cloud_json)
                 .expect("CloudEvents JSON parses as a value")["specversion"]
@@ -238,4 +241,109 @@ fn fixture_events_are_byte_equal_through_legacy_and_cloudevents_codec() {
     assert!(saw_info, "fixture events must cover Severity::Info");
     assert!(saw_warn, "fixture events must cover Severity::Warn");
     assert!(saw_error, "fixture events must cover Severity::Error");
+}
+
+fn run_converge(extra_args: &[&str], wire_env: Option<&str>) -> Output {
+    let decl = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/declaration.json");
+    let state = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/state.json");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_czfs"));
+    command.env_remove("CZFS_EVENTS_WIRE");
+    if let Some(value) = wire_env {
+        command.env("CZFS_EVENTS_WIRE", value);
+    }
+    command.args(extra_args);
+    command
+        .args(["plan", "converge", "--decl"])
+        .arg(&decl)
+        .arg("--state")
+        .arg(&state);
+    common::run_gated(|| {}, &mut command)
+}
+
+fn stderr_event_lines(output: &Output) -> Vec<String> {
+    String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn stderr_events_default_legacy_and_cloud_events_opt_in_round_trip() {
+    let default = run_converge(&[], None);
+    assert_eq!(default.status.code(), Some(0), "{default:?}");
+    let default_lines = stderr_event_lines(&default);
+    assert!(!default_lines.is_empty(), "default run emits events");
+    for line in &default_lines {
+        let legacy: cevt::LegacyEvent =
+            serde_json::from_str(line).expect("default stderr line parses as legacy");
+        assert_eq!(
+            serde_json::to_string(&legacy).expect("legacy re-serializes"),
+            *line,
+            "default legacy line re-serializes byte-identically"
+        );
+    }
+
+    let cloud = run_converge(&["--events-wire", "cloud_events"], None);
+    assert_eq!(cloud.status.code(), Some(0), "{cloud:?}");
+    let cloud_lines = stderr_event_lines(&cloud);
+    assert_eq!(cloud_lines.len(), default_lines.len());
+    let mut default_seqs = Vec::new();
+    let mut cloud_seqs = Vec::new();
+    for (default_line, cloud_line) in default_lines.iter().zip(&cloud_lines) {
+        let value: serde_json::Value =
+            serde_json::from_str(cloud_line).expect("cloud line parses as JSON value");
+        assert_eq!(value["specversion"], "1.0", "{cloud_line}");
+        let event: cevt::Event =
+            serde_json::from_str(cloud_line).expect("cloud line parses as cevt::Event");
+        // Successive process runs stamp `now()` separately, so align the
+        // clock by carrying the default run's timestamp into the cloud
+        // event before the byte comparison; every other field must match.
+        let default_legacy: cevt::LegacyEvent =
+            serde_json::from_str(default_line).expect("default legacy parses");
+        let mut aligned = event.clone();
+        aligned.at = cevt::Event::from_legacy(default_legacy.clone()).at;
+        let back = aligned.to_legacy().expect("cloud event converts to legacy");
+        assert_eq!(
+            serde_json::to_string(&back).expect("legacy serializes"),
+            *default_line,
+            "cloud event round-trips to the default legacy line for the same event"
+        );
+        default_seqs.push(default_legacy.seq);
+        cloud_seqs.push(event.seq);
+    }
+    assert_eq!(cloud_seqs, default_seqs, "seq order matches");
+    assert!(
+        cloud_seqs.windows(2).all(|pair| pair[0] < pair[1]),
+        "seq is strictly increasing: {cloud_seqs:?}"
+    );
+
+    let via_env = run_converge(&[], Some("cloud_events"));
+    assert_eq!(via_env.status.code(), Some(0), "{via_env:?}");
+    for line in stderr_event_lines(&via_env) {
+        let value: serde_json::Value =
+            serde_json::from_str(&line).expect("env cloud line parses as JSON value");
+        assert_eq!(value["specversion"], "1.0", "{line}");
+    }
+
+    // The flag wins over the environment.
+    let flag_over_env = run_converge(&["--events-wire", "legacy"], Some("cloud_events"));
+    assert_eq!(flag_over_env.status.code(), Some(0), "{flag_over_env:?}");
+    for line in stderr_event_lines(&flag_over_env) {
+        let legacy: cevt::LegacyEvent =
+            serde_json::from_str(&line).expect("flag-wins line parses as legacy");
+        assert_eq!(
+            serde_json::to_string(&legacy).expect("legacy re-serializes"),
+            line
+        );
+    }
+
+    let bogus = run_converge(&["--events-wire", "bogus"], None);
+    assert_eq!(bogus.status.code(), Some(2), "{bogus:?}");
+    assert!(
+        String::from_utf8_lossy(&bogus.stderr)
+            .contains("czfs: events wire must be legacy or cloud_events"),
+        "{}",
+        String::from_utf8_lossy(&bogus.stderr)
+    );
 }

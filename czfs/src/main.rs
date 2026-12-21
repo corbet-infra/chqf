@@ -22,8 +22,35 @@ use czfs::{CommandZfs, Declaration, Error, RealFs, Result};
     about = "Storage convergence and instance disks for the VM/GPU system"
 )]
 struct Cli {
+    /// Wire shape of the stderr event lines (`legacy` or `cloud_events`;
+    /// default from `CZFS_EVENTS_WIRE`, else `legacy`).
+    #[arg(long, global = true, env = "CZFS_EVENTS_WIRE")]
+    events_wire: Option<String>,
     #[command(subcommand)]
     command: Command,
+}
+
+/// Wire shape of the stderr event lines. The default is the legacy shape,
+/// byte-identical to today; CloudEvents is opt-in only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum EventsWire {
+    #[default]
+    Legacy,
+    CloudEvents,
+}
+
+fn parse_events_wire(text: Option<&str>) -> std::result::Result<EventsWire, ExitCode> {
+    match text {
+        None => Ok(EventsWire::Legacy),
+        Some("legacy") => Ok(EventsWire::Legacy),
+        Some(value) if value == "cloud_events" || value == "cloud-events" => {
+            Ok(EventsWire::CloudEvents)
+        }
+        Some(_) => {
+            eprintln!("czfs: events wire must be legacy or cloud_events");
+            Err(ExitCode::from(2))
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -202,7 +229,12 @@ fn resolve_groups(specs: &[String]) -> std::result::Result<Vec<Group>, ExitCode>
 }
 
 fn run() -> Result<ExitCode> {
-    match Cli::parse().command {
+    let cli = Cli::parse();
+    let wire = match parse_events_wire(cli.events_wire.as_deref()) {
+        Ok(wire) => wire,
+        Err(code) => return Ok(code),
+    };
+    match cli.command {
         Command::Plan { command } => match command {
             PlanCommand::Converge {
                 decl,
@@ -210,7 +242,7 @@ fn run() -> Result<ExitCode> {
                 zfs,
                 apply,
             } => {
-                plan_converge(&decl, state.as_deref(), &zfs, apply)?;
+                plan_converge(&decl, state.as_deref(), &zfs, apply, wire)?;
                 Ok(ExitCode::SUCCESS)
             }
             PlanCommand::Reset {
@@ -218,12 +250,12 @@ fn run() -> Result<ExitCode> {
                 state,
                 apply,
             } => {
-                plan_reset_command(&instance, &state, apply)?;
+                plan_reset_command(&instance, &state, apply, wire)?;
                 Ok(ExitCode::SUCCESS)
             }
         },
         Command::Layout { command } => match command {
-            LayoutCommand::Verify { decl, sfdisk } => layout_verify(&decl, &sfdisk),
+            LayoutCommand::Verify { decl, sfdisk } => layout_verify(&decl, &sfdisk, wire),
         },
         Command::ZilSample { command } => match *command {
             ZilCommand::Collect {
@@ -310,6 +342,7 @@ fn plan_converge(
     state_path: Option<&Path>,
     zfs_program: &str,
     apply: bool,
+    wire: EventsWire,
 ) -> Result<()> {
     let decl: Declaration = read_json(decl_path, "declaration")?;
     let converged = match state_path {
@@ -331,10 +364,11 @@ fn plan_converge(
         &converged.plan,
         apply,
         Some(&converged.report.ownership.skipped),
+        wire,
     )
 }
 
-fn layout_verify(decl_path: &Path, sfdisk_program: &str) -> Result<ExitCode> {
+fn layout_verify(decl_path: &Path, sfdisk_program: &str, wire: EventsWire) -> Result<ExitCode> {
     let decl: LayoutDecl = read_json(decl_path, "layout declaration")?;
     let tables = CommandSfdisk::with_program(sfdisk_program);
     let mut log = cdrv::EventLog::new(hostname(), cdrv::Source::from_name(cdrv::Source::CZFS), 1);
@@ -364,13 +398,7 @@ fn layout_verify(decl_path: &Path, sfdisk_program: &str) -> Result<ExitCode> {
         }
     }
 
-    for event in &plan.events {
-        let line = serde_json::to_string(event).map_err(|error| Error::Json {
-            what: "event".to_owned(),
-            source: error,
-        })?;
-        eprintln!("{line}");
-    }
+    print_events(&plan.events, wire)?;
 
     Ok(if report.ok {
         ExitCode::SUCCESS
@@ -379,7 +407,12 @@ fn layout_verify(decl_path: &Path, sfdisk_program: &str) -> Result<ExitCode> {
     })
 }
 
-fn plan_reset_command(instance: &str, state_path: &Path, apply: bool) -> Result<()> {
+fn plan_reset_command(
+    instance: &str,
+    state_path: &Path,
+    apply: bool,
+    wire: EventsWire,
+) -> Result<()> {
     let state: FixtureState = read_json(state_path, "state")?;
     let disk = state
         .instances
@@ -390,7 +423,7 @@ fn plan_reset_command(instance: &str, state_path: &Path, apply: bool) -> Result<
     let fs = FixtureFs::new(&state);
     let mut log = cdrv::EventLog::new(hostname(), cdrv::Source::from_name(cdrv::Source::CZFS), 1);
     let plan = plan_reset(&disk, CLEAN, &zfs, &fs, &mut log, now())?;
-    print_plan(&plan, apply, None)
+    print_plan(&plan, apply, None, wire)
 }
 
 fn zil_collect(options: &CollectOptions) -> Result<()> {
@@ -451,23 +484,61 @@ fn zil_run(options: &RemoteOptions) -> Result<()> {
     Ok(())
 }
 
+/// Print every event as one JSON line on standard error, in the chosen
+/// wire shape. Legacy keeps today's conversion; CloudEvents never falls
+/// back to legacy, so a run's event stream stays one shape.
+fn print_events(events: &[cdrv::Event], wire: EventsWire) -> Result<()> {
+    for event in events {
+        let line = match wire {
+            EventsWire::Legacy => {
+                let legacy = event.to_legacy().map_err(|error| Error::Json {
+                    what: "event".to_owned(),
+                    source: serde_json::Error::io(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        error.to_string(),
+                    )),
+                })?;
+                serde_json::to_string(&legacy).map_err(|error| Error::Json {
+                    what: "event".to_owned(),
+                    source: error,
+                })?
+            }
+            EventsWire::CloudEvents => {
+                let cloud =
+                    cevt::Event::from_legacy(event.to_legacy().map_err(|error| Error::Json {
+                        what: "event".to_owned(),
+                        source: serde_json::Error::io(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            error.to_string(),
+                        )),
+                    })?);
+                serde_json::to_string(&cloud).map_err(|error| Error::Json {
+                    what: "event".to_owned(),
+                    source: error,
+                })?
+            }
+        };
+        eprintln!("{line}");
+    }
+    Ok(())
+}
+
 /// Print the plan and, with `apply`, run it.
 ///
 /// `planning_skips` is `Some` for a convergence pass: the errors planning
 /// tolerated (as `reconcile.sh` did). Each is one `czfs: skipped:` line, each
 /// tolerated `chown` or `chmod` failure adds one, and the pass ends with one
 /// `czfs: skipped N error(s)` line. Tolerated errors leave the exit status 0.
-fn print_plan(plan: &Plan, apply: bool, planning_skips: Option<&[String]>) -> Result<()> {
+fn print_plan(
+    plan: &Plan,
+    apply: bool,
+    planning_skips: Option<&[String]>,
+    wire: EventsWire,
+) -> Result<()> {
     for action in &plan.actions {
         println!("{}", action.render());
     }
-    for event in &plan.events {
-        let line = serde_json::to_string(event).map_err(|error| Error::Json {
-            what: "event".to_owned(),
-            source: error,
-        })?;
-        eprintln!("{line}");
-    }
+    print_events(&plan.events, wire)?;
     let mut skipped = 0_usize;
     for line in planning_skips.unwrap_or_default() {
         eprintln!("czfs: skipped: {line}");
