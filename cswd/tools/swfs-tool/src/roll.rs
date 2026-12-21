@@ -40,10 +40,11 @@ impl RollConfig {
 }
 
 /// Resolved `seaweed_master_boxes`: the first box (weed shell runs there),
-/// the voter count, and the `ip:http.grpc,...` master list.
+/// the fleet size (expected filers, volume servers and raft voters), and the
+/// `ip:http.grpc,...` master list.
 pub struct Masters {
     pub first: String,
-    pub nvoters: usize,
+    pub fleet: usize,
     pub masters: String,
 }
 
@@ -60,13 +61,14 @@ pub fn cluster_cmd(masters: &str) -> String {
 
 /// Weed-shell probe, exactly like the shell's `cluster_ok()`: runs
 /// `printf 'cluster.ps\ncluster.raft.ps\n' | .../weed shell -master=...`
-/// on FIRST, prints the `cluster: ...` line, true iff 7/7/NVOTERS.
+/// on FIRST, prints the `cluster: ...` line, true iff filers, volume servers
+/// and raft each equal the fleet size.
 pub fn cluster_ok<R: Runner>(runner: &mut R, masters: &Masters, out: &mut dyn FnMut(&str)) -> bool {
     let cmd = cluster_cmd(&masters.masters);
     let raw = runner.ansible_shell(&masters.first, &cmd);
     let st: ClusterStatus = parse_cluster_output(&raw);
-    out(&st.report(masters.nvoters));
-    st.is_healthy(masters.nvoters)
+    out(&st.report(masters.fleet));
+    st.is_healthy(masters.fleet)
 }
 
 /// Up to `tries` attempts, `interval` apart, until `cluster_ok`.
@@ -181,13 +183,13 @@ mod tests {
     use crate::runner::fake::FakeRunner;
     use crate::time_util::FakeClock;
 
-    const HEALTHY: &str = "* filers 7\n* volume servers 7\nraft cluster has 2 voters\n";
-    const SICK: &str = "* filers 6\n* volume servers 7\nraft cluster has 2 voters\n";
+    const HEALTHY: &str = "* filers 2\n* volume servers 2\nraft cluster has 2 voters\n";
+    const SICK: &str = "* filers 1\n* volume servers 2\nraft cluster has 2 voters\n";
 
     fn masters() -> Masters {
         Masters {
             first: "box-0".to_owned(),
-            nvoters: 2,
+            fleet: 2,
             masters: "1.2.3.4:1.2,5.6.7.8:3.4".to_owned(),
         }
     }

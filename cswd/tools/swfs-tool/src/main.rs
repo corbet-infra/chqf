@@ -112,10 +112,10 @@ fn load_masters(root: &std::path::Path) -> Result<Masters, String> {
         parts.push(format!("{ip}:{http}.{grpc}"));
     }
     let first = list[0].clone();
-    let nvoters = list.len();
+    let fleet = list.len();
     Ok(Masters {
         first,
-        nvoters,
+        fleet,
         masters: parts.join(","),
     })
 }

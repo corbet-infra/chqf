@@ -180,19 +180,19 @@ pub fn parse_cluster_output(output: &str) -> ClusterStatus {
 }
 
 impl ClusterStatus {
-    /// Healthy iff filers == 7, volume servers == 7, raft == NVOTERS.
-    pub fn is_healthy(&self, nvoters: usize) -> bool {
-        self.filers == Some(7)
-            && self.volume_servers == Some(7)
-            && self.raft == Some(nvoters as u32)
+    /// Healthy iff filers, volume servers and raft each equal the fleet size.
+    pub fn is_healthy(&self, fleet: usize) -> bool {
+        self.filers == Some(fleet as u32)
+            && self.volume_servers == Some(fleet as u32)
+            && self.raft == Some(fleet as u32)
     }
 
-    /// `cluster: filers=F volume_servers=V raft=R (want 7/7/N)`, empty for
+    /// `cluster: filers=F volume_servers=V raft=R (want N/N/N)`, empty for
     /// unknown counts just like the shell prints empty variables.
-    pub fn report(&self, nvoters: usize) -> String {
+    pub fn report(&self, fleet: usize) -> String {
         let show = |v: Option<u32>| v.map(|n| n.to_string()).unwrap_or_default();
         format!(
-            "cluster: filers={} volume_servers={} raft={} (want 7/7/{nvoters})",
+            "cluster: filers={} volume_servers={} raft={} (want {fleet}/{fleet}/{fleet})",
             show(self.filers),
             show(self.volume_servers),
             show(self.raft)
@@ -358,6 +358,18 @@ raft cluster has 7 voters
         assert_eq!(st.filers, Some(7));
         assert_eq!(st.volume_servers, Some(7));
         assert_eq!(st.raft, Some(3));
+    }
+
+    #[test]
+    fn three_box_cluster_is_healthy_only_for_fleet_3() {
+        let st =
+            parse_cluster_output("* filers 3\n* volume servers 3\nraft cluster has 3 voters\n");
+        assert!(st.is_healthy(3));
+        assert!(!st.is_healthy(7));
+        assert_eq!(
+            st.report(3),
+            "cluster: filers=3 volume_servers=3 raft=3 (want 3/3/3)"
+        );
     }
 
     #[test]
