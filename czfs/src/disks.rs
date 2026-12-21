@@ -329,7 +329,11 @@ impl cdrv::DiskReset for DiskResetter<'_> {
         let first_seq = u64::try_from(self.events.borrow().len())
             .unwrap_or(u64::MAX)
             .saturating_add(1);
-        let mut log = EventLog::new(self.host.clone(), Source::CZFS, first_seq);
+        let mut log = EventLog::new(
+            self.host.clone(),
+            Source::from_name(Source::CZFS),
+            first_seq,
+        );
         let plan = plan_reset(disk, CLEAN, self.zfs, self.fs, &mut log, self.at).map_err(boxed)?;
         plan.run(self.runner).map_err(boxed)?;
         self.events.borrow_mut().extend(plan.events);

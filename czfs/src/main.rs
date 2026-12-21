@@ -297,7 +297,7 @@ fn plan_reset_command(instance: &str, state_path: &Path, apply: bool) -> Result<
         .ok_or_else(|| Error::UnknownInstance(instance.to_owned()))?;
     let zfs = FixtureZfs::new(&state);
     let fs = FixtureFs::new(&state);
-    let mut log = cdrv::EventLog::new(hostname(), cdrv::Source::CZFS, 1);
+    let mut log = cdrv::EventLog::new(hostname(), cdrv::Source::from_name(cdrv::Source::CZFS), 1);
     let plan = plan_reset(&disk, CLEAN, &zfs, &fs, &mut log, now())?;
     print_plan(&plan, apply, None)
 }
@@ -371,10 +371,7 @@ fn print_plan(plan: &Plan, apply: bool, planning_skips: Option<&[String]>) -> Re
         println!("{}", action.render());
     }
     for event in &plan.events {
-        let legacy = event
-            .to_legacy()
-            .map_err(|error| Error::Refused(format!("event: {error}")))?;
-        let line = serde_json::to_string(&legacy).map_err(|error| Error::Json {
+        let line = serde_json::to_string(event).map_err(|error| Error::Json {
             what: "event".to_owned(),
             source: error,
         })?;

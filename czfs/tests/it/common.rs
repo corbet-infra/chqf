@@ -13,7 +13,7 @@ pub fn at() -> Timestamp {
 
 /// An event log for the synthetic host.
 pub fn log() -> EventLog {
-    EventLog::new("example-host", Source::CZFS, 1)
+    EventLog::new("example-host", Source::from_name(Source::CZFS), 1)
 }
 
 /// The recorded host state.

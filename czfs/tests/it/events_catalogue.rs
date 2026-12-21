@@ -140,10 +140,10 @@ fn collect_fixture_events() -> Vec<CdrvEvent> {
 
 #[test]
 fn all_emitted_kinds_conform_to_builtin_cevt_catalogue() {
-    let catalogue = cevt::Catalogue::machines().expect("machines catalogue parses");
+    let catalogue = cevt::Catalogue::builtin();
     catalogue
         .validate()
-        .expect("machines cevt catalogue validates");
+        .expect("builtin cevt catalogue validates");
     catalogue
         .check_emitted(EMITTED_KINDS)
         .expect("every czfs event kind is catalogued");
@@ -192,43 +192,39 @@ fn fixture_events_are_byte_equal_through_legacy_and_cloudevents_codec() {
         }
 
         // Exact serialization path used by `czfs/src/main.rs` (`print_plan`).
-        let legacy = event.to_legacy().expect("event converts to legacy shape");
-        let stderr_line = serde_json::to_string(&legacy).expect("czfs serializes legacy event");
+        let stderr_line = serde_json::to_string(event).expect("czfs serializes event");
 
-        let cloud_json =
-            serde_json::to_string(event).expect("cevt::Event serializes as CloudEvents 1.0 JSON");
+        let cloud_json = stderr_line.clone();
         assert!(
-            cloud_json.contains("\"specversion\":\"1.0\""),
+            serde_json::from_str::<serde_json::Value>(&cloud_json)
+                .expect("CloudEvents JSON parses as a value")["specversion"]
+                == "1.0",
             "CloudEvents JSON must carry specversion 1.0 for {}: {cloud_json}",
             event.kind
         );
-        let cloud_roundtripped: CdrvEvent = serde_json::from_str(&cloud_json)
-            .expect("CloudEvents 1.0 JSON parses back into cdrv::Event");
-        assert_eq!(&cloud_roundtripped, event);
-
-        let back_from_stderr: CdrvEvent = CdrvEvent::from_json_dual(&stderr_line)
-            .expect("legacy stderr line parses through from_json_dual");
-        assert_eq!(&back_from_stderr, event);
-        let back_stderr_legacy = back_from_stderr
-            .to_legacy()
-            .expect("dual-decoded event converts back to legacy");
+        let cloud_roundtripped: cevt::Event = serde_json::from_str(&cloud_json)
+            .expect("CloudEvents 1.0 JSON parses back into cevt::Event");
+        assert_eq!(cloud_roundtripped, *event);
         assert_eq!(
-            serde_json::to_string(&back_stderr_legacy).expect("legacy serializes"),
-            stderr_line,
-            "legacy round-trip must preserve exact czfs stderr bytes for {}",
+            serde_json::to_string(&cloud_roundtripped)
+                .expect("cevt::Event serializes as CloudEvents 1.0 JSON"),
+            cloud_json,
+            "CloudEvents 1.0 JSON must round-trip byte-for-byte for {}",
             event.kind
         );
 
-        let back_from_cloud: CdrvEvent = CdrvEvent::from_json_dual(&cloud_json)
-            .expect("CloudEvents JSON parses through from_json_dual");
-        assert_eq!(&back_from_cloud, event);
-        let back_cloud_legacy = back_from_cloud
-            .to_legacy()
-            .expect("cloud-decoded event converts back to legacy");
+        let legacy = event.to_legacy().expect("event converts to legacy shape");
+        let legacy_json =
+            serde_json::to_string(&legacy).expect("LegacyEvent serializes back to JSON");
+        let back: cevt::Event = cevt::Event::from_legacy(
+            serde_json::from_str(&legacy_json).expect("LegacyEvent parses from JSON"),
+        );
+        assert_eq!(back, *event);
         assert_eq!(
-            serde_json::to_string(&back_cloud_legacy).expect("legacy serializes"),
-            stderr_line,
-            "CloudEvents round-trip must preserve exact czfs stderr bytes for {}",
+            serde_json::to_string(&back.to_legacy().expect("event converts back to legacy"))
+                .expect("LegacyEvent serializes"),
+            legacy_json,
+            "legacy round-trip must preserve exact bytes for {}",
             event.kind
         );
     }
