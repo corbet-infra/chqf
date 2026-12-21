@@ -11,6 +11,7 @@ use clap::{Parser, Subcommand};
 
 mod identities;
 mod parse;
+mod reconcile_s3;
 mod roll;
 mod runner;
 mod secret;
@@ -47,6 +48,14 @@ enum Cmd {
     },
     /// Every identity declared in swfs.yml must be in s3.json on every filer (read-only; exit 1 names the gaps).
     VerifyIdentities,
+    /// Reconcile VersityGW users and bucket owners from a JSON list (replaces cvgw-reconcile).
+    ReconcileS3 {
+        /// Path to JSON array: [{"bucket": ..., "access_env": ..., "secret_env": ...}].
+        buckets: PathBuf,
+        /// Path or name of the versitygw binary.
+        #[arg(long, default_value = "versitygw")]
+        versitygw: PathBuf,
+    },
     /// Rolling apply of the volume playbook, one box at a time, each box followed by the cluster check.
     Roll {
         /// Pass --check to ansible (nothing changes); SWFS_ROLL_CHECK=1 too.
@@ -285,6 +294,7 @@ fn main() {
                 1
             }
         },
+        Cmd::ReconcileS3 { buckets, versitygw } => reconcile_s3::run_cli(&buckets, &versitygw),
         Cmd::Roll { check, boxes } => match resolve_root(cli.root) {
             Ok(root) => cmd_roll(&root, boxes, check),
             Err(e) => {
