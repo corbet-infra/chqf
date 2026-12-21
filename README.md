@@ -15,6 +15,7 @@ its own directory, its own licence files and its own manifest.
 | `cswd` | Ansible collection `corbet.cswd`, with the Rust command `swfs-tool` | SeaweedFS as rootless `systemd --user` units with mutual TLS on unprivileged accounts, a filer watchdog and a health report per box. `swfs-tool` runs the rolling apply and judges an S3 gateway by outcome | [`cswd/`](cswd/) (`roles/`, `playbooks/`, `tools/swfs-tool/`, `patches/`) | the infrastructure repository's playbooks (git collection pinned by commit); `swfs-tool` and the patched SeaweedFS archive as release files (version and checksum) |
 | `gvfs-hide-mounts` | Rust command (std only) | Tags every mount of a configured filesystem type with `x-gvfs-hide` in `/run/mount/utab`, so it never shows as an ejectable Device in Thunar/Nautilus. Moved in from infra `pkgs/gvfs-hide-mounts/` byte for byte (one unit test appended) | [`gvfs-hide-mounts/`](gvfs-hide-mounts/) (`src/`) | the infrastructure repository fetches the released static binary by version and checksum (`lib/gvfs-hide-mounts-pin.json`) |
 | `cjfs` | bash script (needs `jq` and `yq`) | One set of JuiceFS client settings for every volume: the shared gateway Deployment and every CSI mountPodPatch entry carry the required flags/options with no resource limits; documented exceptions are listed in environment variables. Moved in from `corbet-infra/cjfs` byte for byte | [`cjfs/`](cjfs/) (`bin/`, `tests/`) | the infrastructure repository fetches the released tarball by version and checksum (`lib/cjfs-pin.json`, when a caller exists); today no infra caller (`cjfs-check-options` is named nowhere in infra) |
+| `nixfs-zfs` | Rust command (std only) | Create-only convergence of ZFS datasets against a declared catalog, and a catalog generator for live pools (`converge`, `catalog`, `nodes`), driven by the shared `zfs-policy.json`. Moved in from `corbet-nix/nixfs-corbet-ch/tools/nixfs-zfs/` (plus `lib/zfs-policy.json`) | [`nixfs-zfs/`](nixfs-zfs/) (`src/`, `tests/`, `zfs-policy.json`) | the `czfs` release ships its static binary beside `czfs`; `corbet-nix/nixfs-corbet-ch` is to fetch that released binary from the next `czfs-v*` release |
 
 ## History
 
@@ -50,10 +51,11 @@ are never edited by hand):
 | `cswd` | the tests of the `swfs-tool` crate (a fake S3 and a fake runner; no network) and the Python unit tests of the helper scripts |
 | `gvfs-hide-mounts` | `cargo fmt`, `cargo test` and `cargo clippy` of the crate |
 | `cjfs` | `bash cjfs/tests/run.sh` (the fixtures and a deliberately drifting copy; needs `jq` and `yq`) |
+| `nixfs-zfs` | `cargo fmt`, `cargo test` and `cargo clippy` of the crate |
 
 `cswd`, `czfs`, `gvfs-hide-mounts` and `cjfs` have releases. They are built when dispatched, never on a commit:
 `swfs-tool` as one static x86_64 Linux binary and the SeaweedFS archive with our patches, `czfs` as one
-static x86_64 Linux binary and its `contrib/` tarball, `gvfs-hide-mounts` as one static x86_64 Linux
+static x86_64 Linux binary (with `nixfs-zfs` as a second static binary of the same release) and its `contrib/` tarball, `gvfs-hide-mounts` as one static x86_64 Linux
 binary, `cjfs` as a tarball of the `cjfs-check-options` script with its licence files, each plus `SHA256SUMS`. A release is tagged `<program>-v<version>`, the version being the one in
 the program's `Cargo.toml` (`cswd/tools/swfs-tool/Cargo.toml`, `czfs/Cargo.toml`,
 `gvfs-hide-mounts/Cargo.toml`, `cjfs/package.json`). The collections
@@ -69,4 +71,5 @@ ansible-galaxy collection install 'git+https://git.corbet.ch/corbet-infra/chqf.g
 The packages do not share one licence, so there is no licence file at the root. Each package states its
 terms in its own directory: `czfs/` is LGPL-3.0-only with the LGPL-3.0 linking exception (`LICENSE`,
 `LICENSE.md`, `LICENSES/`); `crfs/` and `cswd/` are LGPL-3.0-or-later (`LICENSE`, with the GPL text in
-`COPYING`); `gvfs-hide-mounts/` is MIT (`LICENSE`); `cjfs/` is LGPL-3.0-or-later (`LICENSE`, with the GPL text in `COPYING`).
+`COPYING`); `gvfs-hide-mounts/` is MIT (`LICENSE`); `cjfs/` is LGPL-3.0-or-later (`LICENSE`, with the GPL text in `COPYING`);
+`nixfs-zfs/` is MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`).

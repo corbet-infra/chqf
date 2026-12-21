@@ -39,6 +39,16 @@ file -b "$out" | grep -q 'static' || { echo "czfs is not statically linked: $(fi
 [ "$(env -i "$out" --version)" = "czfs $CIDR_RELEASE_VERSION" ] || { echo "czfs --version does not name $CIDR_RELEASE_VERSION" >&2; exit 1; }
 if grep -a -q -E "$work|$cargo_home|$sysroot" "$out"; then echo "a build path is left in the binary" >&2; exit 1; fi
 
+# --- nixfs-zfs static binary (moved in from corbet-nix/nixfs-corbet-ch) ------------------------------------------
+mkdir -p "$work/nixfs-zfs"
+git -C "$root" archive HEAD:nixfs-zfs | tar -x -C "$work/nixfs-zfs"
+(cd "$work/nixfs-zfs" && cargo build --locked --release --target "$target")
+out_nixfs="$CIDR_RELEASE_DIR/nixfs-zfs-v${CIDR_RELEASE_VERSION}-$target"
+install -m 0755 "$CARGO_TARGET_DIR/$target/release/nixfs-zfs" "$out_nixfs"
+file -b "$out_nixfs" | grep -q 'static' || { echo "nixfs-zfs is not statically linked: $(file -b "$out_nixfs")" >&2; exit 1; }
+[ "$(env -i "$out_nixfs" --version)" = "nixfs-zfs $CIDR_RELEASE_VERSION" ] || { echo "nixfs-zfs --version does not name $CIDR_RELEASE_VERSION" >&2; exit 1; }
+if grep -a -q -E "$work|$cargo_home|$sysroot" "$out_nixfs"; then echo "a build path is left in the nixfs-zfs binary" >&2; exit 1; fi
+
 # --- contrib helper scripts ----------------------------------------------------------------------------------------
 mtime=$(git -C "$root" log -1 --format=%ct HEAD)
 asset="$CIDR_RELEASE_DIR/czfs-contrib-v${CIDR_RELEASE_VERSION}.tar.gz"

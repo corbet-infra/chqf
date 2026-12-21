@@ -74,10 +74,22 @@ cache_tools = [["rustc", "-vV"], ["cargo", "--version"]]
 kind = "commands"
 commands = [["bash", "cjfs/tests/run.sh"]]
 
+# --- nixfs-zfs ----------------------------------------------------------------------------------------------------------------
+# Create-only ZFS dataset convergence moved in from nixfs-corbet-ch (std-only crate).
+[checks.nixfs-zfs-rust]
+kind = "commands"
+cache_inputs = [".cargo/**",".ci/**",".clippy.toml",".clippy.toml/**",".rustfmt.toml",".rustfmt.toml/**","ccache.conf","ccache.conf/**","clippy.toml","clippy.toml/**","nixfs-zfs/**","rust-toolchain","rust-toolchain.toml","rust-toolchain.toml/**","rust-toolchain/**","rustfmt.toml","rustfmt.toml/**","tmpfs"]
+commands = [
+  ["cargo", "fmt", "--manifest-path", "nixfs-zfs/Cargo.toml", "--all", "--", "--check"],
+  ["cargo", "test", "--locked", "--manifest-path", "nixfs-zfs/Cargo.toml"],
+  ["cargo", "clippy", "--all-targets", "--locked", "--manifest-path", "nixfs-zfs/Cargo.toml", "--", "-D", "warnings"],
+]
+cache_tools = [["rustc", "-vV"], ["cargo", "--version"]]
+
 [jobs.verify]
 scheduler = "forgejo"
 runs_on = "linux"
-checks = ["czfs-rust", "czfs-contrib", "crfs-fixtures", "cswd-test", "cswd-unit", "gvfs-hide-mounts-rust", "cjfs"]
+checks = ["czfs-rust", "czfs-contrib", "crfs-fixtures", "cswd-test", "cswd-unit", "gvfs-hide-mounts-rust", "cjfs", "nixfs-zfs-rust"]
 workflow = "ci"
 command = ["ccid:run-declared-checks"]
 
