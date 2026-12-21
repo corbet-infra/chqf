@@ -55,7 +55,7 @@ dependencies = [
 [[package]]
 name = "cdrv"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-infra/chql.git?branch=main#58cbfa3c9f6877c264013e792a3b3f97fcf70afd"
+source = "git+https://git.corbet.ch/corbet-infra/chql.git?branch=main#af99e480dbdc9732dfd27e325afad5ed96ea0f92"
 dependencies = [
  "cevt",
  "serde",
@@ -65,7 +65,7 @@ dependencies = [
 [[package]]
 name = "cevt"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-infra/chqe.git?branch=main#acb62dab2b0b533cf2dc56017d97df6a1f12ed9a"
+source = "git+https://git.corbet.ch/corbet-infra/chqe.git?branch=main#4ff3d9e333756e42d2ad93064c538f98bbfde858"
 dependencies = [
  "serde",
  "serde_json",
