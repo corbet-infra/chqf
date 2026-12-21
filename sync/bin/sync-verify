@@ -231,7 +231,7 @@ fi
 cat >"$tmp/rest.sh" <<'REMOTE'
 key=$(sed -n "s:.*<apikey>\(.*\)</apikey>.*:\1:p" "$cfg/config.xml")
 [ -n "$key" ] || { echo "sync-verify: no api key in $cfg/config.xml" >&2; exit 1; }
-exec ${curlbin:-curl} -s --unix-socket "$sock" -H "X-API-Key: $key" "http://localhost$path"
+exec "${curlbin:-curl}" -s --unix-socket "$sock" -H "X-API-Key: $key" "http://localhost$path"
 REMOTE
 
 rest_local() {

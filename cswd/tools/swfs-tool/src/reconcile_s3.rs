@@ -513,11 +513,9 @@ mod tests {
     #[test]
     fn unreadable_json_exits_2() {
         let env = env_of(&[("ROOT_ACCESS_KEY", "root-a"), ("ROOT_SECRET_KEY", "root-b")]);
-        let code = run_cli_with(
-            &temp_json("[]").join("missing.json"),
-            Path::new("versitygw"),
-            &env,
-        );
+        let stray = temp_json("[]");
+        let code = run_cli_with(&stray.join("missing.json"), Path::new("versitygw"), &env);
+        let _ = std::fs::remove_file(&stray);
         assert_eq!(code, 2);
     }
 

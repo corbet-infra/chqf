@@ -67,8 +67,15 @@ fn default_tool() -> String {
     }
 }
 
-fn parse_retry_sleep(v: Option<String>) -> u64 {
-    v.and_then(|s| s.parse().ok()).unwrap_or(20)
+fn parse_retry_sleep(v: Option<String>) -> Result<u64, String> {
+    match v {
+        None => Ok(20),
+        Some(s) => s.parse().map_err(|_| {
+            format!(
+                "invalid SWFS_RETRY_SLEEP '{s}': expected a non-negative integer number of seconds"
+            )
+        }),
+    }
 }
 
 impl RollRunConfig {
@@ -87,7 +94,7 @@ impl RollRunConfig {
                 .split_whitespace()
                 .map(str::to_owned)
                 .collect(),
-            retry_sleep: parse_retry_sleep(std::env::var("SWFS_RETRY_SLEEP").ok()),
+            retry_sleep: parse_retry_sleep(std::env::var("SWFS_RETRY_SLEEP").ok())?,
             workflow_path: env_or("SWFS_WORKFLOW_PATH", ".forgejo/workflows/cld-roll.yml"),
         })
     }
@@ -123,7 +130,7 @@ fn parse_paths_block(text: &str) -> Vec<String> {
     let mut paths = Vec::new();
     for line in text.lines() {
         if !in_paths {
-            if line == "    paths:" {
+            if line.starts_with("    paths:") {
                 in_paths = true;
             }
             continue;
@@ -146,16 +153,27 @@ fn run_status(program: &str, args: &[String]) -> Option<i32> {
         .map(|s| s.code().unwrap_or(1))
 }
 
-/// `git -C <root> <args...>` and its stdout text; `None` when git could not
-/// be spawned.
-fn git_output(root: &Path, args: &[&str]) -> Option<String> {
+/// `git -C <root> <args...>` and its stdout text. A non-zero exit is an
+/// error (with git's stderr), never an empty result: a caller that cannot
+/// tell "no commit matches" from "git failed" would silently skip the
+/// follow-up roll.
+fn git_output(root: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(root)
         .args(args)
         .output()
-        .ok()?;
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+        .map_err(|e| format!("cannot run git {}: {e}", args.join(" ")))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let detail = stderr.trim();
+        return Err(if detail.is_empty() {
+            format!("git {} failed with {}", args.join(" "), out.status)
+        } else {
+            format!("git {} failed: {detail}", args.join(" "))
+        });
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn superseded_message(sha: &str, lock: &Path, fetch_guard: bool) -> String {
@@ -265,11 +283,16 @@ fn run_roll_run<P: PidProbe>(
     if fetch_rc != Some(0) {
         return fetch_rc.unwrap_or(1);
     }
-    let workflow = git_output(
+    let workflow = match git_output(
         &cfg.root,
         &["show", &format!("origin/main:{}", cfg.workflow_path)],
-    )
-    .unwrap_or_default();
+    ) {
+        Ok(w) => w,
+        Err(e) => {
+            err(&e);
+            return 1;
+        }
+    };
     let paths = parse_paths_block(&workflow);
     if paths.is_empty() {
         err("no path filter found in cld-roll.yml on main");
@@ -277,7 +300,13 @@ fn run_roll_run<P: PidProbe>(
     }
     let mut log_args: Vec<&str> = vec!["log", "-1", "--format=%H", "origin/main", "--"];
     log_args.extend(paths.iter().map(String::as_str));
-    let newest_text = git_output(&cfg.root, &log_args).unwrap_or_default();
+    let newest_text = match git_output(&cfg.root, &log_args) {
+        Ok(t) => t,
+        Err(e) => {
+            err(&e);
+            return 1;
+        }
+    };
     let newest = newest_text
         .split_whitespace()
         .next()
@@ -512,6 +541,21 @@ mod tests {
             let mut errs: Vec<String> = Vec::new();
             let code = run_roll_run(
                 &self.cfg(),
+                sha,
+                false,
+                &ProcProbe,
+                &mut |s| outs.push(s.to_owned()),
+                &mut |s| errs.push(s.to_owned()),
+            );
+            (code, outs, errs)
+        }
+
+        fn run_with(&self, cfg: &RollRunConfig, sha: &str) -> (i32, Vec<String>, Vec<String>) {
+            let _ = std::fs::write(&self.calls, "");
+            let mut outs: Vec<String> = Vec::new();
+            let mut errs: Vec<String> = Vec::new();
+            let code = run_roll_run(
+                cfg,
                 sha,
                 false,
                 &ProcProbe,
@@ -792,9 +836,138 @@ mod tests {
 
     #[test]
     fn retry_sleep_defaults_to_twenty_and_parses_zero() {
-        assert_eq!(parse_retry_sleep(None), 20);
-        assert_eq!(parse_retry_sleep(Some("0".to_owned())), 0);
-        assert_eq!(parse_retry_sleep(Some("5".to_owned())), 5);
-        assert_eq!(parse_retry_sleep(Some("junk".to_owned())), 20);
+        assert_eq!(parse_retry_sleep(None), Ok(20));
+        assert_eq!(parse_retry_sleep(Some("0".to_owned())), Ok(0));
+        assert_eq!(parse_retry_sleep(Some("5".to_owned())), Ok(5));
+        assert!(parse_retry_sleep(Some("junk".to_owned())).is_err());
+        assert!(parse_retry_sleep(Some("-1".to_owned())).is_err());
+        assert!(parse_retry_sleep(Some("".to_owned())).is_err());
+    }
+
+    #[test]
+    fn paths_block_allows_trailing_comment_like_awk() {
+        let text = "on:\n  push:\n    paths:  # roll inputs\n      - ansible/**  \njobs: {}\n";
+        assert_eq!(parse_paths_block(text), vec!["ansible/**".to_owned()]);
+        let text2 = "on:\n  push:\n    paths:   \n      - ansible/**\njobs: {}\n";
+        assert_eq!(parse_paths_block(text2), vec!["ansible/**".to_owned()]);
+    }
+
+    #[test]
+    fn git_log_failure_is_an_error_not_empty_newest() {
+        let f = Fixture::new();
+        // Point the workflow path filter at a pathspec git rejects, so the
+        // follow-up `git log` fails exactly as under `set -euo pipefail`.
+        std::fs::write(
+            f.origin.join(".forgejo/workflows/cld-roll.yml"),
+            "on:\n  push:\n    paths:\n      - :(/)\njobs: {}\n",
+        )
+        .unwrap();
+        git(&f.origin, &["commit", "-qam", "bad pathspec"]);
+        f.set_toolrc("0");
+        f.checkout(&f.c1);
+        let (code, outs, errs) = f.run(&f.c1);
+        assert_eq!(code, 1, "a failing git log must exit non-zero");
+        assert!(
+            errs.iter().any(|l| l.contains("git log")),
+            "stderr should name the failing git log: {errs:?}"
+        );
+        assert!(
+            !outs.iter().any(|l| l.contains("newest commit touching")),
+            "a failing git log must not be treated as 'newest is self': {outs:?}"
+        );
+        assert!(f.logs.join(format!("{}.rolled", f.c1)).exists());
+        assert!(
+            git_output(
+                &f.root,
+                &["log", "-1", "--format=%H", "origin/main", "--", ":(/)"]
+            )
+            .is_err()
+        );
+        assert!(
+            git_output(
+                &f.root,
+                &[
+                    "log",
+                    "-1",
+                    "--format=%H",
+                    "origin/main",
+                    "--",
+                    "ansible/**"
+                ]
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn lost_race_after_failed_roll_is_superseded() {
+        let f = Fixture::new();
+        // Tool fails, but a rival roll now holds the lock with a live pid
+        // (a long-lived sleeper whose pid is recorded), so this start was
+        // superseded rather than stopped. The sleeper's pid is killed and
+        // reaped through the fixture cleanup below.
+        let keeper = f.dir.join("keeper.pid");
+        write_script(
+            &f.bin.join("tool"),
+            &format!(
+                "#!/bin/sh\nsleep 60 & echo $! > \"{}\"\nmkdir \"{}\" && printf 'pid: %s\\n' \"$(cat \"{}\")\" > \"{}/owner\"\necho \"tool $*\" >> \"{}\"\nexit 3\n",
+                keeper.display(),
+                f.lock.display(),
+                keeper.display(),
+                f.lock.display(),
+                f.calls.display()
+            ),
+        );
+        f.checkout(&f.c1);
+        let (code, outs, errs) = f.run(&f.c1);
+        let keeper_pid: Option<u32> = std::fs::read_to_string(&keeper)
+            .ok()
+            .and_then(|s| s.trim().parse().ok());
+        if let Some(pid) = keeper_pid {
+            let _ = Command::new("kill").arg(pid.to_string()).status();
+        }
+        assert_eq!(code, 0, "lost race must be superseded, errs={errs:?}");
+        assert!(outs.iter().any(|l| l.contains("superseded")), "{outs:?}");
+        assert!(!f.logs.join(format!("{}.stopped", f.c1)).exists());
+        assert!(!f.logs.join(format!("{}.rolled", f.c1)).exists());
+        f.remove_lock();
+    }
+
+    #[test]
+    fn empty_boxes_exits_1_before_any_work() {
+        let f = Fixture::new();
+        let mut cfg = f.cfg();
+        cfg.boxes = Vec::new();
+        let (code, _, errs) = f.run_with(&cfg, &f.c1);
+        assert_eq!(code, 1);
+        assert!(errs.iter().any(|l| l.contains("SWFS_BOXES")), "{errs:?}");
+        assert!(f.calls_text().is_empty(), "tool ran with no boxes");
+        assert!(!f.logs.join(format!("{}.rolled", f.c1)).exists());
+        assert!(!f.logs.join(format!("{}.stopped", f.c1)).exists());
+    }
+
+    #[test]
+    fn fetch_retry_exhaustion_exits_1_after_six_attempts() {
+        let f = Fixture::new();
+        let c2 = f.commit_input("2\n");
+        f.set_toolrc("0");
+        std::fs::write(&f.sysrc, "1\n").unwrap();
+        f.checkout(&f.c1);
+        let (code, _, errs) = f.run(&f.c1);
+        assert_eq!(code, 1, "exhausted fetch retries must exit 1");
+        let calls = f.calls_text();
+        let n = calls
+            .lines()
+            .filter(|l| l.contains(&format!("systemctl start swfs-roll-fetch@{c2}")))
+            .count();
+        assert_eq!(n, 6, "expected 6 fetch attempts, calls: {calls}");
+        assert!(
+            !calls.contains(&format!("systemctl start --no-block swfs-roll@{c2}")),
+            "roll started despite fetch exhaustion: {calls}"
+        );
+        assert!(
+            errs.iter().any(|l| l.contains("could not fetch")),
+            "{errs:?}"
+        );
     }
 }
