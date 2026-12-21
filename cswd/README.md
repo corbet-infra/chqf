@@ -237,6 +237,30 @@ The account part shared by every Pulsed Media account: keeps the provider's root
 |---|---|---|---|
 | `corbet.cswd.seaweedfs_volume` | `target` (mandatory), `serial: service_serial \| default(1)` | `target`, `service_serial` | Apply the `seaweedfs_volume` role to one host or a group. |
 | `corbet.cswd.pmd_account` | `target \| default('vcld')`, facts gathered | `target` | Apply `pmd_account` with the Docker guard and daemon.json neutralization enabled. |
+| `corbet.cswd.o11y_box_agent` | `target` (mandatory) | `target`, `o11y_relay_sops_file`, `otelcol_bin`, `node_exporter_bin`, optional `o11y_collector_catalog`, `agent_state` | Install the OpenTelemetry Collector and `node_exporter` as `systemd --user` units on a rented box, without touching any SeaweedFS role or unit. |
+
+### Observability agent on rented boxes (seed / vcld and the retired cld tier)
+
+`playbooks/o11y_box_agent.yml` (`corbet.cswd.o11y_box_agent`, with its companion script and unit templates under
+`playbooks/o11y-box-agent/`) is a separate playbook outside the roles. It installs the OpenTelemetry Collector
+(`o11y-otelcol.service`) and `node_exporter` (`o11y-node-exporter.service`) as `systemd --user` units on a rented box
+without touching any SeaweedFS role or unit.
+
+- `seed` (group `vcld`) is the kept box and gets the `-noswfs` variant without SeaweedFS scrape jobs (no
+  `seaweed_master_http_port` is required).
+- The former production `cld` cold-storage tier is retired (MEGA S4 supplanted it); the retired `cld` tier code stays
+  intact as a living capability with no `cld` machines attached at present, and this playbook likewise remains usable
+  on a future `cld` box.
+- Taking a new storage server in: add the box to the fleet inventory with its facts file (`ansible/facts/<box>.json`),
+  collector variant (`catalog/collectors/cld.json`) and device relay token, then run the playbook with
+  `-e target=<box> -e o11y_relay_sops_file=<path> -e otelcol_bin=<path> -e node_exporter_bin=<path>` (pass
+  `-e agent_state=stopped` to stop and disable both units). The collector catalog defaults to
+  `{{ inventory_dir }}/../../catalog/collectors/cld.json` (matching the fleet repo layout beside
+  `ansible/facts/<box>.json`) and can be overridden with `-e o11y_collector_catalog=<path>` (passed to
+  `gen-config.py --source`). `o11y_relay_sops_file` (inventory var or `-e`, required when `agent_state=started`)
+  names the sops file holding `device_tokens[<box>]`. Standalone usage:
+  `playbooks/o11y-box-agent/gen-config.py --source <cld.json> ...`. For a `vcld` box such as `seed` without SeaweedFS,
+  run with `-e target=seed` and omit `seaweed_master_http_port`.
 
 ## Helper scripts
 
