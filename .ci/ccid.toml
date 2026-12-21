@@ -45,9 +45,13 @@ commands = [
 # The swfs-tool crate's tests (fake S3 and a fake runner: no network, no cluster).
 [checks.cswd-test]
 kind = "commands"
-cache_inputs = [".cargo/**",".ci/**","Cargo.toml","Cargo.toml/**","ccache.conf","ccache.conf/**","cswd/**","rust-toolchain","rust-toolchain.toml","rust-toolchain.toml/**","rust-toolchain/**","tmpfs"]
-cache_inputs_measured = { tool = "dd61c61735d0604289c845018890f0e63b0db7f6", commands = "49c168ec7416591f1c624b21179832158cee65bff618a70485d90b12bf54fef0", inputs = "830ef777d5e7a6edb368f39ee697fbcbf2363a25663c7a6ec1c349f28c24185c", layout = "36b145a6d9d89e232a3a9d806ccd2839570fd4907588bbd419faa5355ead7e65", date = "2026-12-18" }
-commands = [["cargo", "test", "--locked", "--manifest-path", "cswd/tools/swfs-tool/Cargo.toml"]]
+cache_inputs = [".cargo/**",".ci/**",".clippy.toml",".clippy.toml/**",".rustfmt.toml",".rustfmt.toml/**","Cargo.toml","Cargo.toml/**","ccache.conf","ccache.conf/**","clippy.toml","clippy.toml/**","cswd/**","rust-toolchain","rust-toolchain.toml","rust-toolchain.toml/**","rust-toolchain/**","rustfmt.toml","rustfmt.toml/**","tmpfs"]
+commands = [
+  ["cargo", "fmt", "--manifest-path", "cswd/tools/swfs-tool/Cargo.toml", "--all", "--", "--check"],
+  ["cargo", "test", "--locked", "--manifest-path", "cswd/tools/swfs-tool/Cargo.toml"],
+  ["cargo", "clippy", "--all-targets", "--locked", "--manifest-path", "cswd/tools/swfs-tool/Cargo.toml", "--", "-D", "warnings"],
+]
+cache_tools = [["rustc", "-vV"], ["cargo", "--version"]]
 
 # The standard-library unit tests of the box-local helper scripts.
 [checks.cswd-unit]

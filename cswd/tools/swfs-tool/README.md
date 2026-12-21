@@ -12,6 +12,10 @@ Root defaults to the nearest parent of the cwd holding `catalog/cld.toml`:
 
 ```
 swfs-tool [--root <dir>] roll [--check] box-N [box-M ...]
+swfs-tool roll-run [--fetch-guard] <COMMIT>
+swfs-tool verify-identities
+swfs-tool verify-s3 --config <FILE>
+swfs-tool reconcile-s3 [--versitygw <BIN>] <BUCKETS_JSON>
 ```
 
 ### roll
@@ -49,6 +53,42 @@ expands on the box, not locally. Sleeps and retry intervals live in
   shapes, weed-shell output, recap lines) plus a real-repo regression test.
 - `sig.rs` — SigV4, tested against a vector from the old Python signer.
 - `secret.rs` / `time_util.rs` — redacted secrets, UTC stamps.
+- `identities.rs` — declared S3 identities from `swfs.yml` checked against each box's `s3.json` (the `verify-identities` check).
+- `verify_s3.rs` — `verify-s3`: judge a VersityGW gateway by outcome from a TOML config.
+- `reconcile_s3.rs` — `reconcile-s3`: make VersityGW users and bucket owners match a JSON list.
+- `roll_run.rs` — `roll-run`: the systemd wrapper around `roll` (superseding, markers, chaining).
+
+### roll-run
+
+`swfs-tool roll-run [--fetch-guard] <COMMIT>` is the systemd wrapper around
+`roll` (the Rust port of `swfs-roll-run`). A start that finds the cluster lock
+held by a live roll exits 0 "superseded" and the running roll re-checks `main`
+at its end; a clean roll writes a `<commit>.rolled` marker and starts the fetch
+and roll of a newer `main` commit that touches the roll's inputs, while a roll
+that did not end clean writes `<commit>.stopped` and starts nothing.
+`--fetch-guard` is the `ExecCondition` of the fetch unit: exit 0 free, 1
+superseded by a live roll, 255 a lock held by a dead pid. Environment:
+`SWFS_ROOT` (checkout, default `/var/lib/swfs-roll/infra`), `SWFS_LOCK` (lock
+directory), `SWFS_LOGS` (marker directory, default `/var/lib/swfs-roll/logs`),
+`SWFS_TOOL` (this binary), `SYSTEMCTL` (`systemctl` command), `SWFS_BOXES`
+(space-separated boxes, required), `SWFS_RETRY_SLEEP` (seconds between fetch
+retries, default 20) and `SWFS_WORKFLOW_PATH` (path-filter workflow read on
+`main`, default `.forgejo/workflows/cld-roll.yml`).
+
+### reconcile-s3
+
+`swfs-tool reconcile-s3 [--versitygw <BIN>] <BUCKETS_JSON>` is the Rust
+replacement of `cvgw-reconcile`, meant as a container postStart hook. It reads a
+JSON list of `{bucket, access_env, secret_env}` entries and makes the VersityGW
+users and bucket owners match it: each entry's user is created or updated from
+the environment variables named in the list, then its bucket is created or taken
+over. Entries are independent — a failure is only logged and the run always
+ends 0 unless its own invocation is broken (bad JSON, missing root credential,
+bad `CVGW_WAIT`), which ends 2 before any reconciliation. The root credential
+comes from `ROOT_ACCESS_KEY`/`ROOT_SECRET_KEY`, the endpoint from
+`ADMIN_ENDPOINT_URL` (default `http://127.0.0.1:7071`), and `CVGW_WAIT` bounds
+the readiness poll (default 30 seconds); credentials are passed to the child
+`versitygw admin` only through its environment, never logged.
 
 ### verify-identities
 

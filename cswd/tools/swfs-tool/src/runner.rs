@@ -291,7 +291,10 @@ pub mod fake {
     #[test]
     fn secret_modes_command_checks_home_and_secret_paths() {
         assert!(SECRET_MODES_CMD.contains("stat -c %a ~"));
-        assert!(SECRET_MODES_CMD.contains("~/.seaweedfs") && SECRET_MODES_CMD.contains("~/cold/tls/key.pem"));
+        assert!(
+            SECRET_MODES_CMD.contains("~/.seaweedfs")
+                && SECRET_MODES_CMD.contains("~/cold/tls/key.pem")
+        );
         assert!(SECRET_MODES_CMD.contains("-perm /077"));
     }
 
@@ -350,19 +353,46 @@ mod pin_tests {
 
     #[test]
     fn collection_labels_cover_plain_and_fragment_urls() {
-        assert_eq!(collection_label("https://git.example.org/org/crfs.git"), "crfs");
-        assert_eq!(collection_label("https://git.example.org/org/cpmd.git"), "cpmd");
-        assert_eq!(collection_label("https://git.example.org/org/chqf.git#/crfs"), "crfs");
-        assert_eq!(collection_label("https://git.example.org/org/chqf.git#/cswd/"), "cswd");
-        assert_eq!(collection_label("https://git.example.org/org/chqf.git#/a/b/c"), "c");
-        assert_eq!(collection_label("https://git.example.org/org/chqf.git#/a/b/"), "b");
+        assert_eq!(
+            collection_label("https://git.example.org/org/crfs.git"),
+            "crfs"
+        );
+        assert_eq!(
+            collection_label("https://git.example.org/org/cpmd.git"),
+            "cpmd"
+        );
+        assert_eq!(
+            collection_label("https://git.example.org/org/chqf.git#/crfs"),
+            "crfs"
+        );
+        assert_eq!(
+            collection_label("https://git.example.org/org/chqf.git#/cswd/"),
+            "cswd"
+        );
+        assert_eq!(
+            collection_label("https://git.example.org/org/chqf.git#/a/b/c"),
+            "c"
+        );
+        assert_eq!(
+            collection_label("https://git.example.org/org/chqf.git#/a/b/"),
+            "b"
+        );
     }
 
     #[test]
     fn git_remote_urls_drop_the_fragment() {
-        assert_eq!(git_remote_url("https://git.example.org/org/crfs.git"), "https://git.example.org/org/crfs.git");
-        assert_eq!(git_remote_url("https://git.example.org/org/chqf.git#/crfs"), "https://git.example.org/org/chqf.git");
-        assert_eq!(git_remote_url("https://git.example.org/org/chqf.git#/cswd/"), "https://git.example.org/org/chqf.git");
+        assert_eq!(
+            git_remote_url("https://git.example.org/org/crfs.git"),
+            "https://git.example.org/org/crfs.git"
+        );
+        assert_eq!(
+            git_remote_url("https://git.example.org/org/chqf.git#/crfs"),
+            "https://git.example.org/org/chqf.git"
+        );
+        assert_eq!(
+            git_remote_url("https://git.example.org/org/chqf.git#/cswd/"),
+            "https://git.example.org/org/chqf.git"
+        );
     }
 
     #[test]

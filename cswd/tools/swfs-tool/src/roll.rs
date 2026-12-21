@@ -130,7 +130,9 @@ pub fn run_roll<R: Runner, C: Clock>(
             for l in exposed.lines() {
                 err(&format!("{target}: {l}"));
             }
-            err(&format!("STOP: a credential file or the home of {target} is readable beyond its account"));
+            err(&format!(
+                "STOP: a credential file or the home of {target} is readable beyond its account"
+            ));
             return 1;
         }
         if !check {
@@ -138,7 +140,9 @@ pub fn run_roll<R: Runner, C: Clock>(
             match parse_recap(&raw) {
                 Some(recap) if recap.failed == 0 && recap.unreachable == 0 => {}
                 _ => {
-                    err(&format!("STOP: the play on {target} did not end clean (failed, unreachable or no recap line); the following boxes are not touched"));
+                    err(&format!(
+                        "STOP: the play on {target} did not end clean (failed, unreachable or no recap line); the following boxes are not touched"
+                    ));
                     return 1;
                 }
             }
@@ -243,7 +247,11 @@ mod tests {
         let targets = ["box-0".to_owned(), "box-1".to_owned()];
         assert_eq!(f.run(&targets, false), 1);
         assert_eq!(f.runner.playbook_calls, vec![("box-0".to_owned(), false)]);
-        assert!(f.errs.iter().any(|l| l.starts_with("STOP: the play on box-0")));
+        assert!(
+            f.errs
+                .iter()
+                .any(|l| l.starts_with("STOP: the play on box-0"))
+        );
     }
 
     #[test]
@@ -266,8 +274,7 @@ mod tests {
             f.runner
                 .shell_calls
                 .iter()
-                .all(|(h, c)| h == "box-0"
-                    && c.contains("shell -master=1.2.3.4:1.2,5.6.7.8:3.4"))
+                .all(|(h, c)| h == "box-0" && c.contains("shell -master=1.2.3.4:1.2,5.6.7.8:3.4"))
         );
     }
 
@@ -279,7 +286,11 @@ mod tests {
         f.runner.secret_outputs = ["BAD 640 /home/x/.seaweedfs/s3.json".to_owned()].into();
         assert_eq!(f.run(&["box-0".to_owned(), "box-1".to_owned()], false), 1);
         assert_eq!(f.runner.playbook_calls.len(), 1);
-        assert!(f.errs.iter().any(|l| l.starts_with("STOP: a credential file")));
+        assert!(
+            f.errs
+                .iter()
+                .any(|l| l.starts_with("STOP: a credential file"))
+        );
         assert!(f.errs.iter().any(|l| l.contains("s3.json")));
     }
 
@@ -377,7 +388,10 @@ mod tests {
     #[test]
     fn cluster_cmd_has_no_version_literal_and_runs_the_binary_of_the_master_unit() {
         let cmd = cluster_cmd("1.2.3.4:5.6");
-        assert!(!cmd.contains("weed-4"), "no weed version path may be hard-coded: {cmd}");
+        assert!(
+            !cmd.contains("weed-4"),
+            "no weed version path may be hard-coded: {cmd}"
+        );
         assert!(cmd.contains("seaweed-master.service"));
 
         // Run it for real in a throw-away HOME: the unit names a fake weed in a made-up version directory.
@@ -392,22 +406,45 @@ mod tests {
         std::fs::set_permissions(&weed, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(
             unit_dir.join("seaweed-master.service"),
-            format!("[Service]\nExecStart={} -logtostderr master -telemetry=false \\\n  -mdir=x\n", weed.display()),
+            format!(
+                "[Service]\nExecStart={} -logtostderr master -telemetry=false \\\n  -mdir=x\n",
+                weed.display()
+            ),
         )
         .unwrap();
-        let out = std::process::Command::new("sh").arg("-c").arg(&cmd).env("HOME", &dir).output().unwrap();
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&cmd)
+            .env("HOME", &dir)
+            .output()
+            .unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string();
-        assert!(text.contains("fake-weed shell -master=1.2.3.4:5.6"), "got: {text}");
+        assert!(
+            text.contains("fake-weed shell -master=1.2.3.4:5.6"),
+            "got: {text}"
+        );
 
         // A unit that cannot be read: nothing is printed (the check then fails closed).
         std::fs::remove_file(unit_dir.join("seaweed-master.service")).unwrap();
-        let out = std::process::Command::new("sh").arg("-c").arg(&cmd).env("HOME", &dir).output().unwrap();
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&cmd)
+            .env("HOME", &dir)
+            .output()
+            .unwrap();
         assert!(String::from_utf8_lossy(&out.stdout).trim().is_empty());
         // exact clean-up of what this test made, no recursive delete
         let _ = std::fs::remove_file(&weed);
-        for d in [bin_dir.clone(), dir.join("cold/bin"), dir.join("cold"), unit_dir.clone(), dir.join(".config/systemd"), dir.join(".config"), dir.clone()] {
+        for d in [
+            bin_dir.clone(),
+            dir.join("cold/bin"),
+            dir.join("cold"),
+            unit_dir.clone(),
+            dir.join(".config/systemd"),
+            dir.join(".config"),
+            dir.clone(),
+        ] {
             let _ = std::fs::remove_dir(d);
         }
     }
-
 }

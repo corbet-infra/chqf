@@ -36,14 +36,21 @@ pub fn declared_identities(text: &str) -> Result<Vec<String>, String> {
             .split("name:")
             .nth(1)
             .ok_or_else(|| format!("identity line without a name: {line}"))?;
-        let name = rest.split(',').next().unwrap_or("").trim().trim_matches('"');
+        let name = rest
+            .split(',')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_matches('"');
         if name.is_empty() {
             return Err(format!("identity line with an empty name: {line}"));
         }
         names.push(name.to_owned());
     }
     if names.is_empty() && !empty_declared {
-        return Err("no identities found under seaweed_s3_app_identities (parse error?)".to_owned());
+        return Err(
+            "no identities found under seaweed_s3_app_identities (parse error?)".to_owned(),
+        );
     }
     Ok(names)
 }
@@ -68,15 +75,23 @@ pub struct Findings {
 }
 
 pub fn identity_gaps<R: Runner>(runner: &mut R, boxes: &[String], declared: &[String]) -> Findings {
-    let mut missing: Vec<(String, Vec<String>)> = declared.iter().map(|d| (d.clone(), Vec::new())).collect();
+    let mut missing: Vec<(String, Vec<String>)> =
+        declared.iter().map(|d| (d.clone(), Vec::new())).collect();
     let mut unreadable = Vec::new();
     for b in boxes {
         let output = runner.ansible_shell(b, IDENTITY_NAMES_CMD);
         let have = names_in(&output);
         // every healthy s3.json holds at least the admin identity `jfs`
         if have.is_empty() {
-            let detail = output.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no output");
-            unreadable.push(format!("{b}: {}", detail.chars().take(160).collect::<String>()));
+            let detail = output
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("no output");
+            unreadable.push(format!(
+                "{b}: {}",
+                detail.chars().take(160).collect::<String>()
+            ));
             continue;
         }
         for (name, boxes_lacking) in &mut missing {
@@ -117,14 +132,16 @@ mod tests {
 
     #[test]
     fn gaps_name_the_boxes_that_lack_an_identity() {
-        let mut r = FakeRunner::default();
-        r.shell_outputs = [
-            "\"name\": \"jfs\"\n\"name\": \"jfs-a\"\n\"name\": \"jfs-b\"\n",
-            "\"name\": \"jfs\"\n\"name\": \"jfs-a\"\n",
-            "",
-        ]
-        .map(str::to_owned)
-        .into();
+        let mut r = FakeRunner {
+            shell_outputs: [
+                "\"name\": \"jfs\"\n\"name\": \"jfs-a\"\n\"name\": \"jfs-b\"\n",
+                "\"name\": \"jfs\"\n\"name\": \"jfs-a\"\n",
+                "",
+            ]
+            .map(str::to_owned)
+            .into(),
+            ..Default::default()
+        };
         let boxes: Vec<String> = ["box-0", "box-1", "box-2"].map(str::to_owned).into();
         let f = identity_gaps(&mut r, &boxes, &["jfs-a".to_owned(), "jfs-b".to_owned()]);
         assert_eq!(f.gaps, vec!["jfs-b missing on box-1"]);
@@ -133,17 +150,35 @@ mod tests {
 
     #[test]
     fn complete_rollout_has_no_gaps() {
-        let mut r = FakeRunner::default();
-        r.shell_outputs = ["\"name\": \"jfs-a\"\n"; 2].map(str::to_owned).into();
-        assert_eq!(identity_gaps(&mut r, &["box-0".to_owned(), "box-1".to_owned()], &["jfs-a".to_owned()]), Findings::default());
+        let mut r = FakeRunner {
+            shell_outputs: ["\"name\": \"jfs-a\"\n"; 2].map(str::to_owned).into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            identity_gaps(
+                &mut r,
+                &["box-0".to_owned(), "box-1".to_owned()],
+                &["jfs-a".to_owned()]
+            ),
+            Findings::default()
+        );
     }
 
     #[test]
     fn an_ansible_that_cannot_run_is_unreadable_not_missing() {
         // 2026-10-29 (O111): a worktree without ansible/collections made every box answer with an error; every identity read as missing everywhere
-        let mut r = FakeRunner::default();
-        r.shell_outputs = ["[WARNING]: Could not match supplied host pattern, ignoring: box-0\n"; 2].map(str::to_owned).into();
-        let f = identity_gaps(&mut r, &["box-0".to_owned(), "box-1".to_owned()], &["jfs-a".to_owned()]);
+        let mut r = FakeRunner {
+            shell_outputs: ["[WARNING]: Could not match supplied host pattern, ignoring: box-0\n";
+                2]
+                .map(str::to_owned)
+                .into(),
+            ..Default::default()
+        };
+        let f = identity_gaps(
+            &mut r,
+            &["box-0".to_owned(), "box-1".to_owned()],
+            &["jfs-a".to_owned()],
+        );
         assert!(f.gaps.is_empty());
         assert_eq!(f.unreadable.len(), 2);
         assert!(f.unreadable[0].starts_with("box-0: [WARNING]"));

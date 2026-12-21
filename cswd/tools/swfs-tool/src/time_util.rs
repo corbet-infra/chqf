@@ -34,19 +34,42 @@ pub fn civil_from_unix(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
 pub fn unix_from_rfc3339(text: &str) -> Option<u64> {
     let t = text.trim();
     let b = t.as_bytes();
-    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
+    if b.len() < 19
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+    {
         return None;
     }
     let num = |a: usize, z: usize| -> Option<i64> {
         let digits = t.get(a..z)?;
-        if digits.bytes().all(|c| c.is_ascii_digit()) { digits.parse().ok() } else { None }
+        if digits.bytes().all(|c| c.is_ascii_digit()) {
+            digits.parse().ok()
+        } else {
+            None
+        }
     };
-    let (y, mo, d, h, mi, s) = (num(0, 4)?, num(5, 7)?, num(8, 10)?, num(11, 13)?, num(14, 16)?, num(17, 19)?);
+    let (y, mo, d, h, mi, s) = (
+        num(0, 4)?,
+        num(5, 7)?,
+        num(8, 10)?,
+        num(11, 13)?,
+        num(14, 16)?,
+        num(17, 19)?,
+    );
     let mut rest = &t[19..];
     if let Some(frac) = rest.strip_prefix('.') {
         rest = frac.trim_start_matches(|c: char| c.is_ascii_digit());
     }
-    if !matches!(rest, "" | "Z" | "+00:00") || !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 60 {
+    if !matches!(rest, "" | "Z" | "+00:00")
+        || !(1..=12).contains(&mo)
+        || !(1..=31).contains(&d)
+        || h > 23
+        || mi > 59
+        || s > 60
+    {
         return None;
     }
     // days from the civil date (the inverse of civil_from_unix)
@@ -148,23 +171,48 @@ mod tests {
 
     #[test]
     fn rfc3339_parses_what_s3_gateways_print() {
-        assert_eq!(unix_from_rfc3339("2026-10-27T12:00:00Z"), Some(1_793_102_400));
-        assert_eq!(unix_from_rfc3339("2026-10-27T12:00:00.000Z"), Some(1_793_102_400));
-        assert_eq!(unix_from_rfc3339("2026-10-27T12:00:00+00:00"), Some(1_793_102_400));
+        assert_eq!(
+            unix_from_rfc3339("2026-10-27T12:00:00Z"),
+            Some(1_793_102_400)
+        );
+        assert_eq!(
+            unix_from_rfc3339("2026-10-27T12:00:00.000Z"),
+            Some(1_793_102_400)
+        );
+        assert_eq!(
+            unix_from_rfc3339("2026-10-27T12:00:00+00:00"),
+            Some(1_793_102_400)
+        );
         assert_eq!(unix_from_rfc3339("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(unix_from_rfc3339("2000-02-29T23:59:59Z"), Some(951_868_799));
     }
 
     #[test]
     fn rfc3339_refuses_what_it_cannot_read() {
-        for bad in ["", "2026-10-27", "2026-10-27T12:00:00+02:00", "2026-13-27T12:00:00Z", "2026-10-27T25:00:00Z", "2026-10-27 12:00:00Z", "26-10-27T12:00:00Z", "2026-10-27T12:00:00Zjunk"] {
+        for bad in [
+            "",
+            "2026-10-27",
+            "2026-10-27T12:00:00+02:00",
+            "2026-13-27T12:00:00Z",
+            "2026-10-27T25:00:00Z",
+            "2026-10-27 12:00:00Z",
+            "26-10-27T12:00:00Z",
+            "2026-10-27T12:00:00Zjunk",
+        ] {
             assert_eq!(unix_from_rfc3339(bad), None, "{bad}");
         }
     }
 
     #[test]
     fn rfc3339_is_the_inverse_of_the_formatter() {
-        for secs in [0u64, 86_399, 951_782_400, 1_709_164_800, 1_793_102_400, 4_102_444_799] {
+        for secs in [
+            0u64,
+            86_399,
+            951_782_400,
+            1_709_164_800,
+            1_793_102_400,
+            4_102_444_799,
+        ] {
             assert_eq!(unix_from_rfc3339(&utc_rfc3339(secs)), Some(secs));
         }
     }

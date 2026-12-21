@@ -395,7 +395,9 @@ raft cluster has 7 voters
     #[test]
     fn real_repo_files_parse() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../catalog/cld.toml");
-        let Ok(text) = std::fs::read_to_string(&root) else { return };
+        let Ok(text) = std::fs::read_to_string(&root) else {
+            return;
+        };
         let boxes = parse_catalog(&text).expect("catalog parses");
         assert_eq!(boxes.len(), 7);
         assert!(boxes.contains_key("box-0"));
@@ -424,8 +426,10 @@ raft cluster has 7 voters
         // The relevant lines of the real transcript of `cluster.ps` + `cluster.raft.ps` from box-0 on 2026-11-18 (weed 4.51-cw2): one Leader and six Voters make 7 servers.
         let t = "* s3 servers 7\n  * 192.0.2.221:9000 (30GB 4.51 153ab668c997-cw2)\n* filers 7\n  * 198.51.100.21:8888.18888 (30GB 4.51 153ab668c997-cw2) 2026-11-18 03:19:43 +0000 UTC\n* filer 198.51.100.21:8888.18888 metadata sync time\n    192.0.2.241:8888.18888: 2026-11-18 05:56:48 +0000 UTC\n* volume servers 7\n  * 192.0.2.85:12270 (30GB)\nthe raft cluster has 7 servers\n  * 192.0.2.85:23955.9646 192.0.2.85:9646 (Leader)\n  * 198.51.100.75:29797.11535 198.51.100.75:11535 (Voter)\n";
         let st = parse_cluster_output(t);
-        assert_eq!((st.filers, st.volume_servers, st.raft), (Some(7), Some(7), Some(7)));
+        assert_eq!(
+            (st.filers, st.volume_servers, st.raft),
+            (Some(7), Some(7), Some(7))
+        );
         assert!(st.is_healthy(7));
     }
-
 }

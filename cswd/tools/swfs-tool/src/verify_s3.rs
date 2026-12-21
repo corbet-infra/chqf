@@ -87,7 +87,12 @@ pub fn parse_env_keys(text: &str) -> Option<(String, Secret)> {
 /// The backup buckets a source implies. `source_buckets` maps each bucket to its creation time (unix seconds; `None` when the gateway did
 /// not give one that could be read, which counts as not pending: unknown is never excused). A bucket created less than `pending_hours`
 /// before `now` is pending.
-pub fn expand_source(source_buckets: &BTreeMap<String, Option<u64>>, src: &Source, explicit: &[Bucket], now: u64) -> Vec<Bucket> {
+pub fn expand_source(
+    source_buckets: &BTreeMap<String, Option<u64>>,
+    src: &Source,
+    explicit: &[Bucket],
+    now: u64,
+) -> Vec<Bucket> {
     source_buckets
         .iter()
         .map(|(b, created)| (format!("{}{b}", src.name_prefix), created))
@@ -96,14 +101,22 @@ pub fn expand_source(source_buckets: &BTreeMap<String, Option<u64>>, src: &Sourc
             name,
             secret: None,
             dataset: src.dataset,
-            pending: created.is_some_and(|c| now.saturating_sub(c) < src.pending_hours.saturating_mul(3_600)),
+            pending: created
+                .is_some_and(|c| now.saturating_sub(c) < src.pending_hours.saturating_mul(3_600)),
         })
         .collect()
 }
 
 fn list_source(src: &Source) -> Result<BTreeMap<String, Option<u64>>, String> {
     let out = Command::new("sops")
-        .args(["-d", "--input-type", "binary", "--output-type", "binary", &src.sops_file])
+        .args([
+            "-d",
+            "--input-type",
+            "binary",
+            "--output-type",
+            "binary",
+            &src.sops_file,
+        ])
         .env("SOPS_AGE_KEY_FILE", &src.age_key_file)
         .output()
         .map_err(|e| format!("cannot run sops: {e}"))?;
@@ -114,13 +127,19 @@ fn list_source(src: &Source) -> Result<BTreeMap<String, Option<u64>>, String> {
     let (access, secret) = parse_env_keys(&text).ok_or("the identity file lacks its two keys")?;
     // The source cluster's gateways use the box CA, which is not in the system store; the request is authenticated by the SigV4
     // signature (same single exception as s3.rs, which does the gate's calls).
-    let tls = ureq::tls::TlsConfig::builder().disable_verification(true).build();
+    let tls = ureq::tls::TlsConfig::builder()
+        .disable_verification(true)
+        .build();
     let config = ureq::Agent::config_builder()
         .tls_config(tls)
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(30)))
         .build();
-    let client = Client { agent: ureq::Agent::new_with_config(config), host: src.endpoint.clone(), scheme: "https" };
+    let client = Client {
+        agent: ureq::Agent::new_with_config(config),
+        host: src.endpoint.clone(),
+        scheme: "https",
+    };
     let (status, body) = client.call("GET", "/", &access, &secret)?;
     if status != 200 {
         return Err(format!("the source ListBuckets answered HTTP {status}"));
@@ -149,7 +168,12 @@ pub fn expand_sets(dir_names: &[String], sets: &[BucketSet], explicit: &[Bucket]
                 && !explicit.iter().any(|b| &b.name == n)
                 && !out.iter().any(|b: &Bucket| &b.name == n)
             {
-                out.push(Bucket { name: n.clone(), secret: None, dataset: set.dataset, pending: false });
+                out.push(Bucket {
+                    name: n.clone(),
+                    secret: None,
+                    dataset: set.dataset,
+                    pending: false,
+                });
             }
         }
     }
@@ -204,7 +228,10 @@ pub fn parse_bucket_ages(xml: &str) -> BTreeMap<String, Option<u64>> {
         let after = &rest[i + "<Bucket>".len()..];
         let end = after.find("</Bucket>").unwrap_or(after.len());
         if let Some(name) = tag(&after[..end], "Name") {
-            out.insert(name, tag(&after[..end], "CreationDate").and_then(|d| unix_from_rfc3339(&d)));
+            out.insert(
+                name,
+                tag(&after[..end], "CreationDate").and_then(|d| unix_from_rfc3339(&d)),
+            );
         }
         rest = &after[end..];
     }
@@ -225,7 +252,9 @@ pub struct Observed {
 /// A pending bucket (see `Bucket::pending`) that does not exist yet anywhere: neither listed by the gateway nor present in the data dir.
 /// One that exists in only one of the two is a real inconsistency and is judged like any other.
 fn is_pending_absent(b: &Bucket, seen: &Observed) -> bool {
-    b.pending && !seen.listed.contains(&b.name) && matches!(seen.own_mount.get(&b.name), None | Some(None))
+    b.pending
+        && !seen.listed.contains(&b.name)
+        && matches!(seen.own_mount.get(&b.name), None | Some(None))
 }
 
 /// Every problem, one line each; empty = healthy. Pure, so the tests pin it.
@@ -245,8 +274,14 @@ pub fn judge(buckets: &[Bucket], seen: &Observed) -> Vec<String> {
         if b.secret.is_some() {
             match seen.head.get(&b.name) {
                 Some(200) => {}
-                Some(code) => problems.push(format!("bucket {}: its own identity gets HTTP {code}", b.name)),
-                None => problems.push(format!("bucket {}: its own identity was not checked", b.name)),
+                Some(code) => problems.push(format!(
+                    "bucket {}: its own identity gets HTTP {code}",
+                    b.name
+                )),
+                None => problems.push(format!(
+                    "bucket {}: its own identity was not checked",
+                    b.name
+                )),
             }
         }
         if b.dataset {
@@ -273,14 +308,31 @@ fn kubectl(cfg: &Config, args: &[&str]) -> Result<String, String> {
         .map_err(|e| format!("cannot run {prog}: {e}"))?;
     if !out.status.success() {
         // stderr of kubectl names objects, never values
-        return Err(format!("kubectl {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "kubectl {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn secret_pair(cfg: &Config, ns: &str, name: &str) -> Result<(String, Secret), String> {
     let tpl = |key: &str| format!("{{{{index .data \"{key}\" | base64decode}}}}");
-    let get = |key: &str| kubectl(cfg, &["-n", ns, "get", "secret", name, "-o", &format!("go-template={}", tpl(key))]);
+    let get = |key: &str| {
+        kubectl(
+            cfg,
+            &[
+                "-n",
+                ns,
+                "get",
+                "secret",
+                name,
+                "-o",
+                &format!("go-template={}", tpl(key)),
+            ],
+        )
+    };
     let access = get("access_key")?;
     let secret = get("secret_key")?;
     Ok((access, Secret::new(secret.into_bytes())))
@@ -293,9 +345,24 @@ struct Client {
 }
 
 impl Client {
-    fn call(&self, method: &str, path: &str, access: &str, secret: &Secret) -> Result<(u16, String), String> {
+    fn call(
+        &self,
+        method: &str,
+        path: &str,
+        access: &str,
+        secret: &Secret,
+    ) -> Result<(u16, String), String> {
         let (amz, day) = now_stamps();
-        let sig = sign(access.as_bytes(), secret, method, &self.host, path, b"", &amz, &day);
+        let sig = sign(
+            access.as_bytes(),
+            secret,
+            method,
+            &self.host,
+            path,
+            b"",
+            &amz,
+            &day,
+        );
         let url = format!("{}://{}{path}", self.scheme, self.host);
         let req = match method {
             "GET" => self.agent.get(&url),
@@ -326,13 +393,22 @@ impl Client {
 }
 
 /// The buckets of the configured sets, read from the data dir; an unreadable dir is an error, never an empty expansion.
-pub fn derive_sets(data_dir: &str, sets: &[BucketSet], explicit: &[Bucket]) -> Result<Vec<Bucket>, String> {
+pub fn derive_sets(
+    data_dir: &str,
+    sets: &[BucketSet],
+    explicit: &[Bucket],
+) -> Result<Vec<Bucket>, String> {
     if sets.is_empty() {
         return Ok(Vec::new());
     }
-    let rd = std::fs::read_dir(data_dir).map_err(|e| format!("data_dir {data_dir} is unreadable ({e}); the bucket sets cannot be derived"))?;
-    let names: Vec<String> =
-        rd.filter_map(|e| e.ok()).filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().into_string().ok()).collect();
+    let rd = std::fs::read_dir(data_dir).map_err(|e| {
+        format!("data_dir {data_dir} is unreadable ({e}); the bucket sets cannot be derived")
+    })?;
+    let names: Vec<String> = rd
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
     Ok(expand_sets(&names, sets, explicit))
 }
 
@@ -359,8 +435,30 @@ pub fn run(cfg: &Config, out: &mut dyn FnMut(&str)) -> i32 {
         }
     };
     let endpoint = (|| -> Result<String, String> {
-        let ip = kubectl(cfg, &["-n", ns, "get", "svc", svc, "-o", "jsonpath={.spec.clusterIP}"])?;
-        let port = kubectl(cfg, &["-n", ns, "get", "svc", svc, "-o", "jsonpath={.spec.ports[0].port}"])?;
+        let ip = kubectl(
+            cfg,
+            &[
+                "-n",
+                ns,
+                "get",
+                "svc",
+                svc,
+                "-o",
+                "jsonpath={.spec.clusterIP}",
+            ],
+        )?;
+        let port = kubectl(
+            cfg,
+            &[
+                "-n",
+                ns,
+                "get",
+                "svc",
+                svc,
+                "-o",
+                "jsonpath={.spec.ports[0].port}",
+            ],
+        )?;
         Ok(format!("{}:{}", ip.trim(), port.trim()))
     })();
     let host = match endpoint {
@@ -374,7 +472,11 @@ pub fn run(cfg: &Config, out: &mut dyn FnMut(&str)) -> i32 {
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(20)))
         .build();
-    let client = Client { agent: ureq::Agent::new_with_config(config), host, scheme: "http" };
+    let client = Client {
+        agent: ureq::Agent::new_with_config(config),
+        host,
+        scheme: "http",
+    };
 
     let mut all: Vec<Bucket> = cfg.buckets.clone();
     let mut problems: Vec<String> = Vec::new();
@@ -394,9 +496,15 @@ pub fn run(cfg: &Config, out: &mut dyn FnMut(&str)) -> i32 {
             Err(e) => problems.push(format!("the source bucket list could not be read: {e}")),
         }
     }
-    let mut seen = Observed { root_ok: false, listed: BTreeSet::new(), head: BTreeMap::new(), own_mount: BTreeMap::new() };
+    let mut seen = Observed {
+        root_ok: false,
+        listed: BTreeSet::new(),
+        head: BTreeMap::new(),
+        own_mount: BTreeMap::new(),
+    };
 
-    match secret_pair(cfg, ns, &cfg.root_secret).and_then(|(a, s)| client.call("GET", "/", &a, &s)) {
+    match secret_pair(cfg, ns, &cfg.root_secret).and_then(|(a, s)| client.call("GET", "/", &a, &s))
+    {
         Ok((200, body)) => {
             seen.root_ok = true;
             seen.listed = parse_bucket_names(&body);
@@ -406,7 +514,9 @@ pub fn run(cfg: &Config, out: &mut dyn FnMut(&str)) -> i32 {
     }
     for b in &all {
         if let Some(sec) = &b.secret {
-            match secret_pair(cfg, ns, sec).and_then(|(a, s)| client.call("HEAD", &format!("/{}", b.name), &a, &s)) {
+            match secret_pair(cfg, ns, sec)
+                .and_then(|(a, s)| client.call("HEAD", &format!("/{}", b.name), &a, &s))
+            {
                 Ok((code, _)) => {
                     seen.head.insert(b.name.clone(), code);
                 }
@@ -414,19 +524,38 @@ pub fn run(cfg: &Config, out: &mut dyn FnMut(&str)) -> i32 {
             }
         }
         if b.dataset {
-            seen.own_mount.insert(b.name.clone(), own_mount(Path::new(&cfg.data_dir), &b.name));
+            seen.own_mount
+                .insert(b.name.clone(), own_mount(Path::new(&cfg.data_dir), &b.name));
         }
     }
     problems.extend(judge(&all, &seen));
-    let pending: Vec<&str> = all.iter().filter(|b| is_pending_absent(b, &seen)).map(|b| b.name.as_str()).collect();
+    let pending: Vec<&str> = all
+        .iter()
+        .filter(|b| is_pending_absent(b, &seen))
+        .map(|b| b.name.as_str())
+        .collect();
     if !pending.is_empty() {
-        out(&format!("note: pending, their source bucket is younger than its first nightly backup: {}", pending.join(", ")));
+        out(&format!(
+            "note: pending, their source bucket is younger than its first nightly backup: {}",
+            pending.join(", ")
+        ));
     }
 
     let declared: BTreeSet<&str> = all.iter().map(|b| b.name.as_str()).collect();
-    let extra: Vec<&String> = seen.listed.iter().filter(|n| !declared.contains(n.as_str())).collect();
+    let extra: Vec<&String> = seen
+        .listed
+        .iter()
+        .filter(|n| !declared.contains(n.as_str()))
+        .collect();
     if !extra.is_empty() {
-        out(&format!("note: buckets live but not declared: {}", extra.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
+        out(&format!(
+            "note: buckets live but not declared: {}",
+            extra
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
     }
     if problems.is_empty() {
         if let Some(stamp) = &cfg.stamp
@@ -456,15 +585,30 @@ mod tests {
     use super::*;
 
     fn b(name: &str, secret: bool, dataset: bool) -> Bucket {
-        Bucket { name: name.into(), secret: secret.then(|| "s".to_owned()), dataset, pending: false }
+        Bucket {
+            name: name.into(),
+            secret: secret.then(|| "s".to_owned()),
+            dataset,
+            pending: false,
+        }
     }
 
     #[test]
     fn sets_expand_by_prefix_minus_excluded_and_explicit() {
-        let names: Vec<String> = ["cold-a", "cold-retired", "hot", "cold-b", "cnpg-shared"].iter().map(|s| s.to_string()).collect();
-        let sets = vec![BucketSet { prefix: "cold-".into(), dataset: true, exclude: vec!["cold-retired".into()] }];
+        let names: Vec<String> = ["cold-a", "cold-retired", "hot", "cold-b", "cnpg-shared"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let sets = vec![BucketSet {
+            prefix: "cold-".into(),
+            dataset: true,
+            exclude: vec!["cold-retired".into()],
+        }];
         let explicit = vec![b("cold-b", true, false)];
-        let got: Vec<String> = expand_sets(&names, &sets, &explicit).into_iter().map(|x| x.name).collect();
+        let got: Vec<String> = expand_sets(&names, &sets, &explicit)
+            .into_iter()
+            .map(|x| x.name)
+            .collect();
         assert_eq!(got, vec!["cold-a".to_owned()]);
         assert!(expand_sets(&names, &[], &explicit).is_empty());
     }
@@ -492,8 +636,16 @@ mod tests {
 
     #[test]
     fn source_buckets_map_to_backup_names_minus_excluded() {
-        let names = BTreeMap::from([("a".to_owned(), None), ("gone".to_owned(), None), ("b".to_owned(), None)]);
-        let got: Vec<String> = expand_source(&names, &source(36), &[b("cold-b", false, false)], 1_000_000).into_iter().map(|x| x.name).collect();
+        let names = BTreeMap::from([
+            ("a".to_owned(), None),
+            ("gone".to_owned(), None),
+            ("b".to_owned(), None),
+        ]);
+        let got: Vec<String> =
+            expand_source(&names, &source(36), &[b("cold-b", false, false)], 1_000_000)
+                .into_iter()
+                .map(|x| x.name)
+                .collect();
         assert_eq!(got, vec!["cold-a".to_owned()]);
     }
 
@@ -507,7 +659,10 @@ mod tests {
             ("undated".to_owned(), None),
             ("future".to_owned(), Some(now + 600)),
         ]);
-        let got: BTreeMap<String, bool> = expand_source(&names, &source(36), &[], now).into_iter().map(|x| (x.name, x.pending)).collect();
+        let got: BTreeMap<String, bool> = expand_source(&names, &source(36), &[], now)
+            .into_iter()
+            .map(|x| (x.name, x.pending))
+            .collect();
         assert_eq!(
             got,
             BTreeMap::from([
@@ -528,7 +683,11 @@ mod tests {
             <Bucket><Name>c</Name><CreationDate>garbage</CreationDate></Bucket></Buckets></ListAllMyBucketsResult>";
         assert_eq!(
             parse_bucket_ages(xml),
-            BTreeMap::from([("a".to_owned(), Some(1_793_102_400)), ("b".to_owned(), None), ("c".to_owned(), None)])
+            BTreeMap::from([
+                ("a".to_owned(), Some(1_793_102_400)),
+                ("b".to_owned(), None),
+                ("c".to_owned(), None)
+            ])
         );
         assert!(parse_bucket_ages("<x/>").is_empty());
     }
@@ -536,7 +695,10 @@ mod tests {
     #[test]
     fn parses_names() {
         let xml = "<ListAllMyBucketsResult><Buckets><Bucket><Name>a</Name></Bucket><Bucket><Name>b-c</Name></Bucket></Buckets></ListAllMyBucketsResult>";
-        assert_eq!(parse_bucket_names(xml), BTreeSet::from(["a".to_owned(), "b-c".to_owned()]));
+        assert_eq!(
+            parse_bucket_names(xml),
+            BTreeSet::from(["a".to_owned(), "b-c".to_owned()])
+        );
         assert!(parse_bucket_names("<x/>").is_empty());
     }
 
@@ -566,14 +728,29 @@ mod tests {
         let mut o = healthy();
         o.root_ok = false;
         o.listed.clear();
-        assert!(judge(&[b("a", true, true)], &o).is_empty(), "the root failure is reported once, by run()");
+        assert!(
+            judge(&[b("a", true, true)], &o).is_empty(),
+            "the root failure is reported once, by run()"
+        );
     }
 
     #[test]
     fn an_unreadable_data_dir_fails_when_sets_are_configured() {
-        let sets = vec![BucketSet { prefix: "cold-".into(), dataset: true, exclude: vec![] }];
-        assert!(derive_sets("/nonexistent/verify-s3-test", &sets, &[]).unwrap_err().contains("unreadable"));
-        assert!(derive_sets("/nonexistent/verify-s3-test", &[], &[]).unwrap().is_empty());
+        let sets = vec![BucketSet {
+            prefix: "cold-".into(),
+            dataset: true,
+            exclude: vec![],
+        }];
+        assert!(
+            derive_sets("/nonexistent/verify-s3-test", &sets, &[])
+                .unwrap_err()
+                .contains("unreadable")
+        );
+        assert!(
+            derive_sets("/nonexistent/verify-s3-test", &[], &[])
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -624,7 +801,10 @@ mod tests {
     }
 
     fn pending(name: &str) -> Bucket {
-        Bucket { pending: true, ..b(name, false, true) }
+        Bucket {
+            pending: true,
+            ..b(name, false, true)
+        }
     }
 
     #[test]

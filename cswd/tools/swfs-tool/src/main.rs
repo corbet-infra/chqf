@@ -230,7 +230,11 @@ fn cmd_roll(root: &std::path::Path, targets: Vec<String>, check_flag: bool) -> i
     code
 }
 
-fn identities_report(root: &std::path::Path, boxes: &BTreeMap<String, BoxInfo>, runner: &mut RealRunner) -> i32 {
+fn identities_report(
+    root: &std::path::Path,
+    boxes: &BTreeMap<String, BoxInfo>,
+    runner: &mut RealRunner,
+) -> i32 {
     let declared = match std::fs::read_to_string(root.join("ansible/inventory/group_vars/swfs.yml"))
         .map_err(|e| format!("cannot read swfs.yml: {e}"))
         .and_then(|t| identities::declared_identities(&t))
@@ -250,13 +254,21 @@ fn identities_report(root: &std::path::Path, boxes: &BTreeMap<String, BoxInfo>, 
         eprintln!("UNREADABLE: {u}");
     }
     if !found.unreadable.is_empty() {
-        eprintln!("STOP: the identities of the boxes named UNREADABLE could not be checked (ansible or the box did not answer); this is not a missing identity");
+        eprintln!(
+            "STOP: the identities of the boxes named UNREADABLE could not be checked (ansible or the box did not answer); this is not a missing identity"
+        );
         1
     } else if !found.gaps.is_empty() {
-        eprintln!("STOP: a declared S3 identity is missing on some filer; roll the boxes named above");
+        eprintln!(
+            "STOP: a declared S3 identity is missing on some filer; roll the boxes named above"
+        );
         1
     } else {
-        println!("identities: {} declared, present on all {} boxes", declared.len(), names.len());
+        println!(
+            "identities: {} declared, present on all {} boxes",
+            declared.len(),
+            names.len()
+        );
         0
     }
 }
@@ -288,8 +300,10 @@ fn main() {
     let code = match cli.cmd {
         Cmd::VerifyS3 { config } => match std::fs::read_to_string(&config)
             .map_err(|e| format!("{}: {e}", config.display()))
-            .and_then(|t| toml::from_str::<verify_s3::Config>(&t).map_err(|e| format!("{}: {e}", config.display())))
-        {
+            .and_then(|t| {
+                toml::from_str::<verify_s3::Config>(&t)
+                    .map_err(|e| format!("{}: {e}", config.display()))
+            }) {
             Ok(cfg) => verify_s3::run(&cfg, &mut |l| println!("{l}")),
             Err(e) => {
                 eprintln!("{e}");
@@ -304,7 +318,10 @@ fn main() {
             }
         },
         Cmd::ReconcileS3 { buckets, versitygw } => reconcile_s3::run_cli(&buckets, &versitygw),
-        Cmd::RollRun { fetch_guard, commit } => roll_run::run_cli(&commit, fetch_guard),
+        Cmd::RollRun {
+            fetch_guard,
+            commit,
+        } => roll_run::run_cli(&commit, fetch_guard),
         Cmd::Roll { check, boxes } => match resolve_root(cli.root) {
             Ok(root) => cmd_roll(&root, boxes, check),
             Err(e) => {

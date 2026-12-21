@@ -376,14 +376,27 @@ shipped in this collection. It has no cargo features and contains no `unsafe` co
 | `--root <DIR>` (global) | nearest parent of the cwd holding `catalog/cld.toml` | Repository root. |
 | `roll [--check] BOX [BOX ...]` | - | Rolling apply of the volume playbook, one box at a time. |
 | `roll --check` | off | Add `--check` to ansible-playbook; also enabled by `SWFS_ROLL_CHECK=1`. |
+| `roll-run [--fetch-guard] <COMMIT>` | - | systemd wrapper around `roll` with lock-based superseding, `.rolled`/`.stopped` markers, and chaining newer `main` commits. |
 | `verify-identities` | - | Read-only check that every declared S3 identity exists on every box. |
 | `verify-s3 --config <FILE>` | - | Judge a versitygw by outcome from a TOML description. |
+| `reconcile-s3 [--versitygw <BIN>] <BUCKETS_JSON>` | - | Rust replacement of `cvgw-reconcile`; reconciles VersityGW users and bucket owners from a JSON list. |
 
 | Environment variable | Purpose |
 |---|---|
 | `SWFS_ROLL_CHECK` | `1` is an alias of `roll --check`. |
 | `SWFS_PLAYBOOK` | Playbook path/name; defaults to `corbet.cswd.seaweedfs_volume`. |
 | `HOME` | Root of the cluster lock `~/.local/state/swfs-tool/lock`; required by a real roll. |
+| `ROOT_ACCESS_KEY` / `ROOT_SECRET_KEY` | Root VersityGW credential for `reconcile-s3`; required. |
+| `ADMIN_ENDPOINT_URL` | VersityGW admin endpoint for `reconcile-s3`; defaults to `http://127.0.0.1:7071`. |
+| `CVGW_WAIT` | Readiness poll budget in seconds for `reconcile-s3`; defaults to 30. |
+| `SWFS_ROOT` | Roll checkout directory for `roll-run`; defaults to `/var/lib/swfs-roll/infra`. |
+| `SWFS_LOCK` | Cluster lock directory for `roll-run`; defaults to `~/.local/state/swfs-tool/lock`. |
+| `SWFS_LOGS` | Marker log directory for `roll-run`; defaults to `/var/lib/swfs-roll/logs`. |
+| `SWFS_TOOL` | `swfs-tool` binary for `roll-run`; defaults to this executable. |
+| `SYSTEMCTL` | `systemctl` command for `roll-run`; defaults to `/run/current-system/sw/bin/systemctl`. |
+| `SWFS_BOXES` | Space-separated boxes for `roll-run`; required. |
+| `SWFS_RETRY_SLEEP` | Seconds between fetch retries in `roll-run`; defaults to 20. |
+| `SWFS_WORKFLOW_PATH` | Workflow path read on `main` for its path filter; defaults to `.forgejo/workflows/cld-roll.yml`. |
 
 `roll` derives the master list from `ansible/inventory/group_vars/swfs.yml` (`seaweed_master_boxes`), the per-box ports
 from `ansible/inventory/host_vars/<box>.yml` and the eth0 address from `ansible/facts/<box>.json`. It installs/refreshes
