@@ -4,6 +4,7 @@
 mod cli;
 mod common;
 mod disks;
+mod events_catalogue;
 mod guard;
 mod layout;
 mod owner;
