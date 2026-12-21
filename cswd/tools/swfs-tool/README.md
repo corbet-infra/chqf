@@ -24,8 +24,11 @@ Rolling apply of the volume playbook, one box at a time, checked exactly like
 swfs-roll.sh: derive `MASTERS` from `ansible/inventory/group_vars/swfs.yml`
 (flow list `seaweed_master_boxes`), the per-box ports from
 `ansible/inventory/host_vars/<box>.yml` and the eth0 address from
-`ansible/facts/<box>.json`; `cluster_ok` needs 7 filers, 7 volume servers
-and NVOTERS raft voters; `wait_healthy` tries 20 times, 15 s apart,
+`ansible/facts/<box>.json`; `cluster_ok` needs as many filers, volume servers
+and raft voters as the fleet declares in `seaweed_master_boxes` (`Masters`);
+the printed `(want F/V/N)` line records the retired seven-box `cld` fleet as
+the historical example (`7/7/7` for that fleet); `wait_healthy` tries 20
+times, 15 s apart,
 `cluster_ok` (no S3 write: the replication gate and its `health` bucket were dropped 2026-11-25). Prints only `ok=`/`FAILED`/`fatal` playbook
 lines; `== <box> <time>` per box; `roll done` at the end.
 
@@ -97,5 +100,6 @@ and compares them with `seaweed_s3_app_identities` in `ansible/inventory/group_v
 <boxes>`. A real `roll` (not `--check`) runs the same check on ALL boxes at its end and exits 1 with `STOP: a declared S3 identity is
 missing ...` instead of `roll done`'s silence, so a roll of a subset of the boxes can no longer pass for a complete rollout (2026-10-29:
 `jfs-app` was rolled to box-0/2/4 only; the volume failed on the filers of the other nodes). A new jfs volume is complete when
-`swfs-tool roll box-0 ... box-6` ends with `identities: N declared, present on all 7 boxes`.
+`swfs-tool roll box-0 ... box-N` ends with `identities: N declared, present on all N boxes` (the
+box list and count are the new fleet's; `box-6`/7 was the retired `cld` fleet).
 

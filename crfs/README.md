@@ -88,7 +88,7 @@ This collection is kept as a living capability: the former `cld` cluster is reti
 S3 backend, but with new rented boxes the same roles take a new RustFS storage cluster in.
 
 1. Prepare each new rented account with the sibling box-basics collection `corbet.cpmd` (facts, debloat,
-   hardening, TLS leaf) and collect its fact sheet (see `## Integration with \`corbet.cpmd\`` below).
+   hardening, TLS leaf) and collect its fact sheet (see ``## Integration with `corbet.cpmd` `` below).
 
 2. Write the fleet inventory (one drive per group member, at least four drives for `EC:2`, using the
    `## Minimal usage` example shape with documentation addresses only), then run `corbet.crfs.cluster` with

@@ -450,7 +450,7 @@ This collection is kept as a living capability: the former `cld` cluster is reti
 
 2. Point `group_vars/swfs.yml` at the cluster (master list and per-box ports) and run `corbet.cswd.seaweedfs_volume` with `--check --diff` first, then for real, then with `seaweedfs_volume_start=true` to start the units (see the commands under `## Minimal usage` above).
 
-3. Verify identities and roll further changes box by box with `swfs-tool verify-identities` and `swfs-tool roll [--check] <boxes…>` (each subcommand is documented in the `## \`swfs-tool\` (Rust crate)` section above).
+3. Verify identities and roll further changes box by box with `swfs-tool verify-identities` and `swfs-tool roll [--check] <boxes…>` (each subcommand is documented in the ``## `swfs-tool` (Rust crate)`` section above).
 
 Private fleet facts (host names, addresses, ports, credentials) stay in the private fleet repository that consumes this collection, never in this public collection; synthetic examples in this README (`192.0.2.0/24`, `host-a`) are documentation addresses only.
 
