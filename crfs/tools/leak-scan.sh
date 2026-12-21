@@ -1,28 +1,49 @@
 #!/bin/sh
 # SPDX-License-Identifier: LGPL-3.0-or-later
 # Run before every push of this public repository: nothing private may be in it.
-#   tools/leak-scan.sh [PATTERNS_FILE]
-# PATTERNS_FILE (one extended regex per line, kept OUTSIDE this repository) lists identifiers that must not
-# appear: your host names, IP addresses, service ids, key fingerprints. The built-in checks also refuse
-# private-key blocks, sops/age material and gitleaks findings (when gitleaks is installed).
+#   tools/leak-scan.sh PATTERNS_FILE
+#
+# Usage: tools/leak-scan.sh PATTERNS_FILE
+#
+# Pattern file syntax (<kind> <regex> per line, kept outside the repository):
+#   Each non-blank, non-comment line has the form: <kind> <regex>
+#   where <kind> is an identifier and <regex> is an extended regular expression.
+#   The patterns file is kept outside this repository and passed as the first argument.
+#
+# Published release reference:
+#   https://forge.corbet.ch/corbet-forge/cidx/releases/download/leakscan-v0.1.0/leak-scan-v0.1.0-x86_64-unknown-linux-musl
+#   SHA-256 dbb045ecc02de2756d988eef45cf8539c3b568f1fddfb6f2552967b219674225
+#
+# Exit codes: 0 clean, 1 findings, 2 usage or configuration error
 set -eu
-cd "$(dirname "$0")/.."
-rc=0
-files=$(git ls-files -co --exclude-standard)
-bad() { echo "LEAK-SCAN: $*"; rc=1; }
-# shellcheck disable=SC2086
-if grep -n -E -- '-----BEGIN [A-Z ]*PRIVATE KEY-----|AGE-SECRET-KEY-|ENC\[AES256_GCM|^sops:' $files 2>/dev/null | grep -v '^tools/leak-scan.sh:'; then bad "key or sops material"; fi
-if [ -n "${1:-}" ]; then
-  pat=$(grep -v '^\s*$' "$1" | grep -v '^#' | paste -sd'|')
-  if [ -n "$pat" ]; then
-    # shellcheck disable=SC2086
-    if grep -n -i -E -- "$pat" $files 2>/dev/null | grep -v '^tools/leak-scan.sh:'; then bad "private identifier from the patterns file"; fi
-  fi
+
+if [ -z "${1:-}" ]; then
+  echo "usage: tools/leak-scan.sh PATTERNS_FILE" >&2
+  exit 2
+fi
+
+# Resolve a relative patterns path before cd, so callers invoking
+# cswd/tools/leak-scan.sh ../patterns.txt from the repository root work.
+case "$1" in
+  /*) patterns="$1" ;;
+  *) patterns="$PWD/$1" ;;
+esac
+
+if [ -n "${LEAK_SCAN_BIN:-}" ] && [ -x "$LEAK_SCAN_BIN" ]; then
+  BIN="$LEAK_SCAN_BIN"
+elif command -v leak-scan >/dev/null 2>&1; then
+  BIN="$(command -v leak-scan)"
 else
-  echo "LEAK-SCAN: no patterns file given; only the built-in checks ran"
+  echo "LEAK-SCAN: leak-scan binary not found (set LEAK_SCAN_BIN or put leak-scan from corbet-forge/cidx leakscan-v0.1.0 on PATH)" >&2
+  exit 2
 fi
-if command -v gitleaks >/dev/null 2>&1; then
-  gitleaks detect --no-banner --redact -s . || bad "gitleaks"
-fi
-[ "$rc" = 0 ] && echo "LEAK-SCAN: clean"
-exit "$rc"
+
+# Make a relative binary path absolute before cd as well.
+case "$BIN" in
+  /*) ;;
+  *) BIN="$PWD/$BIN" ;;
+esac
+
+cd "$(dirname "$0")/.."
+
+exec "$BIN" --patterns "$patterns" .

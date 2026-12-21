@@ -418,9 +418,7 @@ Tests are standalone scripts (there is no CI configuration in the repository):
 | `tests/fixture/test-envfile.py` | `python3 tests/fixture/test-envfile.py` | Renders `rustfs.env.j2` with plain Jinja2: the tolerance bundle is off by default, renders when enabled, overrides win, the durability mode is separate, and the start gate / watchdog unit options appear as expected. Needs `jinja2` and `PyYAML`. |
 | `tests/fixture/test-hostwatch.py` | `python3 tests/fixture/test-hostwatch.py` | Drives the watchdog state machine against a fake node: wedge detection, fence file, start gate, re-admission and fence-time doubling. Standard library only. |
 
-`tools/leak-scan.sh [PATTERNS_FILE]` is a pre-push check for private material. The built-in checks refuse
-private-key blocks, age/sops material and, when `gitleaks` is installed, gitleaks findings; an optional patterns
-file lists extra identifiers to reject.
+Run tools/leak-scan.sh PATTERNS_FILE before a push of this public repository. It runs the published leak-scan binary of corbet-forge/cidx (leakscan-v0.1.0, resolved from LEAK_SCAN_BIN or PATH) with a caller-supplied pattern file in leakscan syntax (<kind> <regex> per line, kept outside this repository), and exits 2 without a patterns file. It no longer invokes gitleaks or built-in key greps.
 
 ## License
 
