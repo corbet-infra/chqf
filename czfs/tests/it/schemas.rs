@@ -51,19 +51,17 @@ fn partition_layout_fixture_fits() {
     assert!(!v.is_valid(&invalid), "invalid example accepted");
 }
 
-/// The place in the schema of every property that may be left out.
-fn optional_places(schema: &Value, place: &str, places: &mut BTreeSet<String>) {
-    let required = schema["required"].as_array();
+/// The place in the schema of every property. The required ones count too: the reader gives
+/// some of them a default, so a misspelt one would pass unnoticed.
+fn property_places(schema: &Value, place: &str, places: &mut BTreeSet<String>) {
     for (key, property) in schema["properties"].as_object().into_iter().flatten() {
         let here = format!("{place}/{key}");
-        if !required.is_some_and(|all| all.iter().any(|name| name == key)) {
-            places.insert(here.clone());
-        }
-        optional_places(property, &here, places);
+        places.insert(here.clone());
+        property_places(property, &here, places);
     }
     for inner in ["additionalProperties", "items"] {
         if schema[inner].is_object() {
-            optional_places(&schema[inner], &format!("{place}/*"), places);
+            property_places(&schema[inner], &format!("{place}/*"), places);
         }
     }
 }
@@ -97,10 +95,10 @@ fn used_keys(
     }
 }
 
-/// The valid example uses every optional key of its schema, and the type that czfs reads the
+/// The valid example uses every key of its schema, and the type that czfs reads the
 /// document into comes out differently without it: a key that the schema and the code spell
 /// differently, or an example that only repeats a default, fails here.
-fn every_optional_key_has_an_effect<T: DeserializeOwned + std::fmt::Debug>(name: &str) {
+fn every_key_has_an_effect<T: DeserializeOwned + std::fmt::Debug>(name: &str) {
     let text = |path: String| {
         let full = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
         std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("{}: {e}", full.display()))
@@ -110,7 +108,7 @@ fn every_optional_key_has_an_effect<T: DeserializeOwned + std::fmt::Debug>(name:
     let read = |value: Value| format!("{:?}", serde_json::from_value::<T>(value));
 
     let mut without_effect = BTreeSet::new();
-    optional_places(&schema, "", &mut without_effect);
+    property_places(&schema, "", &mut without_effect);
     let mut used = Vec::new();
     used_keys(&schema, &example, "", "", &mut used);
     let whole = read(example.clone());
@@ -124,16 +122,16 @@ fn every_optional_key_has_an_effect<T: DeserializeOwned + std::fmt::Debug>(name:
     }
     assert!(
         without_effect.is_empty(),
-        "{name}: optional keys that the valid example does not use to any effect: {without_effect:?}"
+        "{name}: keys that the valid example does not use to any effect: {without_effect:?}"
     );
 }
 
 #[test]
-fn every_optional_key_of_a_dataset_declaration_has_an_effect() {
-    every_optional_key_has_an_effect::<Declaration>("dataset-declaration");
+fn every_key_of_a_dataset_declaration_has_an_effect() {
+    every_key_has_an_effect::<Declaration>("dataset-declaration");
 }
 
 #[test]
-fn every_optional_key_of_a_partition_layout_has_an_effect() {
-    every_optional_key_has_an_effect::<LayoutDecl>("partition-layout");
+fn every_key_of_a_partition_layout_has_an_effect() {
+    every_key_has_an_effect::<LayoutDecl>("partition-layout");
 }

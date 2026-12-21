@@ -101,7 +101,8 @@ mod tests {
     use super::*;
 
     /// The schema asks for every key that the program cannot do without, and the valid example
-    /// has every key of the schema. The one key that may be left out is read by the Nix side only.
+    /// has every key of the schema. The keys that may be left out are read by the Nix side only,
+    /// and this program takes a policy without them.
     #[test]
     fn the_schema_requires_what_the_program_needs() {
         let value = |text: &str| -> serde_json::Value { serde_json::from_str(text).unwrap() };
@@ -125,7 +126,12 @@ mod tests {
             }
         }
         let optional: Vec<&String> = properties.keys().filter(|k| !is_required(k)).collect();
-        assert_eq!(optional, ["volumeProperties"]);
+        assert_eq!(optional, ["enums", "volumeProperties"]);
+        for key in optional {
+            let mut without = example.clone();
+            without.as_object_mut().unwrap().remove(key);
+            assert!(Policy::parse(&without.to_string()).is_ok(), "{key}");
+        }
     }
 
     #[test]
