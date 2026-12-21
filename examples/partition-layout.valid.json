@@ -1,9 +1,9 @@
 {
-  "toleranceMiB": 1,
+  "toleranceMiB": 8,
   "targets": {
     "example-disk": {
       "device": "/dev/disk/by-id/example-disk",
-      "sectorSize": 4096,
+      "sectorSize": 512,
       "partitions": [
         {
           "name": "ESP",

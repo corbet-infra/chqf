@@ -11,8 +11,8 @@ render_schema = 3
 # What `kind = "cargo"` with actions fmt, test and clippy ran, for the czfs crate.
 [checks.czfs-rust]
 kind = "commands"
-cache_inputs = [".cargo/**",".ci/**",".clippy.toml",".clippy.toml/**",".rustfmt.toml",".rustfmt.toml/**","Cargo.toml","Cargo.toml/**","ccache.conf","ccache.conf/**","clippy.toml","clippy.toml/**","czfs/**","rust-toolchain","rust-toolchain.toml","rust-toolchain.toml/**","rust-toolchain/**","rustfmt.toml","rustfmt.toml/**","tmpfs"]
-cache_inputs_measured = { tool = "dd61c61735d0604289c845018890f0e63b0db7f6", commands = "75c3a9e6836a1caad85fd8fce1ee7b31aa178d4d1f97d738ca8d9f1cb309f9b9", inputs = "cda1754c15f4496b06dcac1e10164c977aab3d9fa78b0fb886a97c8c803ede7b", layout = "36b145a6d9d89e232a3a9d806ccd2839570fd4907588bbd419faa5355ead7e65", date = "2026-12-18" }
+cache_inputs = [".cargo/**",".ci/**",".clippy.toml",".clippy.toml/**",".rustfmt.toml",".rustfmt.toml/**","Cargo.toml","Cargo.toml/**","clippy.toml","clippy.toml/**","czfs/**","examples/**","rust-toolchain","rust-toolchain.toml","rust-toolchain.toml/**","rust-toolchain/**","rustfmt.toml","rustfmt.toml/**","schemas/**","tmpfs"]
+cache_inputs_measured = { tool = "f9911bb85275f0c3611f8c7a74c2b9901519fec7", commands = "75c3a9e6836a1caad85fd8fce1ee7b31aa178d4d1f97d738ca8d9f1cb309f9b9", inputs = "c2b1aadaa97f5abc3aed8e70e81749034494072f6e97d59c4450ab03b4ae905e", layout = "b7402988ecb16fb8109244d7829ab458806b51cbfc5fb12e7badf742f1c2892d", date = "2026-12-21" }
 commands = [
   ["cargo", "fmt", "--manifest-path", "czfs/Cargo.toml", "--all", "--", "--check"],
   ["cargo", "test", "--locked", "--manifest-path", "czfs/Cargo.toml"],
@@ -85,7 +85,7 @@ commands = [["bash", "cjfs/tests/run.sh"]]
 # Create-only ZFS dataset convergence moved in from nixfs-corbet-ch (std-only crate).
 [checks.nixfs-zfs-rust]
 kind = "commands"
-cache_inputs = [".cargo/**",".ci/**",".clippy.toml",".clippy.toml/**",".rustfmt.toml",".rustfmt.toml/**","ccache.conf","ccache.conf/**","clippy.toml","clippy.toml/**","nixfs-zfs/**","rust-toolchain","rust-toolchain.toml","rust-toolchain.toml/**","rust-toolchain/**","rustfmt.toml","rustfmt.toml/**","tmpfs"]
+cache_inputs = [".cargo/**",".ci/**",".clippy.toml",".clippy.toml/**",".rustfmt.toml",".rustfmt.toml/**","Cargo.toml","Cargo.toml/**","clippy.toml","clippy.toml/**","examples/**","nixfs-zfs/**","rust-toolchain","rust-toolchain.toml","rust-toolchain.toml/**","rust-toolchain/**","rustfmt.toml","rustfmt.toml/**","schemas/**","tmpfs"]
 commands = [
   ["cargo", "fmt", "--manifest-path", "nixfs-zfs/Cargo.toml", "--all", "--", "--check"],
   ["cargo", "test", "--locked", "--manifest-path", "nixfs-zfs/Cargo.toml"],

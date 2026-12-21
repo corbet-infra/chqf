@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Which ZFS property may be set when",
-  "description": "chqf/nixfs-zfs/zfs-policy.json, schema 1. A second copy lives in corbet-nix (not verified).",
+  "description": "chqf/nixfs-zfs/zfs-policy.json, schema 1. The Nix side reads its own copy (nixfs-corbet-ch lib/zfs-policy.json).",
   "type": "object",
   "properties": {
     "schema": {
@@ -94,6 +94,13 @@
         "type": "string",
         "minLength": 1
       }
+    },
+    "sizeProperties": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
     }
   },
   "required": [
@@ -102,6 +109,9 @@
     "required",
     "explicitAtCreate",
     "neverSet",
-    "applySafe"
+    "applySafe",
+    "nonInherited",
+    "reservationOnlyOnAirbag",
+    "sizeProperties"
   ]
 }

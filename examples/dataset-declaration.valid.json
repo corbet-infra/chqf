@@ -31,13 +31,20 @@
         "gid": 100,
         "mode": "2750",
         "recurse": true
+      },
+      "/tank/archive": {
+        "uid": 1000,
+        "gid": 100,
+        "mode": "0750",
+        "reconcile": false
       }
     },
     "leaves": {
       "/tank/apps/data": {
         "uid": 3002,
         "gid": 3002,
-        "mode": "0750"
+        "mode": "0750",
+        "recurse": true
       },
       "/tank/apps/data/cache": {
         "uid": 3003,

@@ -31,7 +31,11 @@ fn strings(v: &Json, what: &str) -> Result<Vec<String>, String> {
 
 impl Policy {
     pub fn load() -> Result<Policy, String> {
-        let v = json::parse(POLICY_JSON)?;
+        Policy::parse(POLICY_JSON)
+    }
+
+    fn parse(text: &str) -> Result<Policy, String> {
+        let v = json::parse(text)?;
         let field = |k: &str| v.get(k).ok_or_else(|| format!("policy: missing '{k}'"));
         let nested = |k: &str, sub: &str| -> Result<Vec<String>, String> {
             let o = field(k)?;
@@ -95,6 +99,34 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The schema asks for every key that the program cannot do without, and the valid example
+    /// has every key of the schema. The one key that may be left out is read by the Nix side only.
+    #[test]
+    fn the_schema_requires_what_the_program_needs() {
+        let value = |text: &str| -> serde_json::Value { serde_json::from_str(text).unwrap() };
+        let schema = value(include_str!("../../schemas/dataset-policy.schema.json"));
+        let example = value(include_str!("../../examples/dataset-policy.valid.json"));
+        let properties = schema["properties"].as_object().unwrap();
+        let required = schema["required"].as_array().unwrap();
+        let is_required = |key: &str| required.iter().any(|name| name == key);
+
+        for key in properties.keys() {
+            assert!(example.get(key).is_some(), "the valid example has no {key}");
+        }
+        for key in example.as_object().unwrap().keys() {
+            let mut without = example.clone();
+            without.as_object_mut().unwrap().remove(key);
+            if Policy::parse(&without.to_string()).is_err() {
+                assert!(
+                    properties.contains_key(key) && is_required(key),
+                    "the program needs {key}, the schema does not ask for it"
+                );
+            }
+        }
+        let optional: Vec<&String> = properties.keys().filter(|k| !is_required(k)).collect();
+        assert_eq!(optional, ["volumeProperties"]);
+    }
 
     #[test]
     fn policy_loads_and_is_consistent() {
