@@ -82,6 +82,26 @@ The accounts must first be prepared with `corbet.cpmd`: the `rustfs` role uses i
 `quotawatch` includes its `agent` role, and `replace.yml` imports its `bootstrap` playbook. `cluster.yml` itself
 only handles RustFS and the quota watch.
 
+## Taking a new storage cluster into the tier
+
+This collection is kept as a living capability: the former `cld` cluster is retired and MEGA S4 is the active
+S3 backend, but with new rented boxes the same roles take a new RustFS storage cluster in.
+
+1. Prepare each new rented account with the sibling box-basics collection `corbet.cpmd` (facts, debloat,
+   hardening, TLS leaf) and collect its fact sheet (see `## Integration with \`corbet.cpmd\`` below).
+
+2. Write the fleet inventory (one drive per group member, at least four drives for `EC:2`, using the
+   `## Minimal usage` example shape with documentation addresses only), then run `corbet.crfs.cluster` with
+   `--check --diff` first, then for real, then `corbet.crfs.check` with the expected drive and parity counts
+   for the chosen storage class.
+
+3. Roll further changes with `cluster.yml` (it restarts changed nodes one at a time) and replace a box with
+   `replace.yml`; record the per-box quota watch (`quotawatch`) as the ongoing health signal.
+
+Private fleet facts (host names, addresses, credentials, sops paths) stay in the private fleet repository that
+consumes this collection, never in this public collection; the example addresses (`192.0.2.0/24`) are
+documentation addresses only.
+
 ## Playbook interface
 
 All playbooks run from the controller (`hosts: localhost`) except `cluster.yml`, `service.yml` and the target
