@@ -23,25 +23,26 @@ use czfs::{CommandZfs, Declaration, Error, RealFs, Result};
 )]
 struct Cli {
     /// Wire shape of the stderr event lines (`legacy` or `cloud_events`;
-    /// default from `CZFS_EVENTS_WIRE`, else `legacy`).
+    /// default from `CZFS_EVENTS_WIRE`, else `cloud_events`).
     #[arg(long, global = true, env = "CZFS_EVENTS_WIRE")]
     events_wire: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
 
-/// Wire shape of the stderr event lines. The default is the legacy shape,
-/// byte-identical to today; CloudEvents is opt-in only.
+/// Wire shape of the stderr event lines. CloudEvents 1.0 is now the
+/// default; legacy remains selectable via `--events-wire legacy` or
+/// `CZFS_EVENTS_WIRE=legacy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum EventsWire {
-    #[default]
     Legacy,
+    #[default]
     CloudEvents,
 }
 
 fn parse_events_wire(text: Option<&str>) -> std::result::Result<EventsWire, ExitCode> {
     match text {
-        None => Ok(EventsWire::Legacy),
+        None => Ok(EventsWire::CloudEvents),
         Some("legacy") => Ok(EventsWire::Legacy),
         Some(value) if value == "cloud_events" || value == "cloud-events" => {
             Ok(EventsWire::CloudEvents)

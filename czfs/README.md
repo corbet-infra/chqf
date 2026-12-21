@@ -79,8 +79,9 @@ Behaviour:
 - Every planned command is printed to standard output, one per line, rendered
   shell-style by `Action::render`.
 - Every event is printed to standard error as one JSON object per line.
-  The default shape is the legacy JSON shape; `--events-wire cloud_events`
-  (or `CZFS_EVENTS_WIRE=cloud_events`) prints CloudEvents 1.0 instead.
+  The default shape is CloudEvents 1.0 JSON; `--events-wire legacy`
+  (or `CZFS_EVENTS_WIRE=legacy`) prints the pre-`cevt` legacy JSON shape
+  during rollout.
 - Without `--apply`, the trailing summary is
   `czfs: N action(s) planned; nothing runs without --apply`.
 - With `--apply`, the actions run in order through `CommandRunner` and the
