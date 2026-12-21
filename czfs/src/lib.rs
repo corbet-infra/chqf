@@ -54,6 +54,7 @@ pub mod error;
 pub mod fixture;
 pub mod fs;
 pub mod guard;
+pub mod hide;
 pub mod layout;
 pub mod owner;
 pub mod plan;

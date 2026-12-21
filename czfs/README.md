@@ -6,7 +6,8 @@ partition-layout check. It also carries two storage diagnostics: `zil-sample`
 (collect and report ZFS ZIL synchronous-write load) and `guard-proof` (prove
 the immutable volume-root guard on a throwaway directory). The crate is both a
 library (`czfs`) and a binary (`czfs`). A pass only computes a plan; every
-action runs only when `--apply` is given.
+action runs only when `--apply` is given (`hide`, below, is a service and acts
+at once).
 
 In the family, `czfs` depends on the `cdrv` crate for the shared event and
 disk types, implements the `cdrv::DiskReset` trait, consumes declarations
@@ -25,6 +26,7 @@ czfs zil-sample collect --pool <POOL> --probe-dir <DIR> --metrics-url <URL> --me
 czfs zil-sample report [--input <PATH>]
 czfs zil-sample run <MACHINE> [SECONDS] --ssh <COMMAND> --pool <POOL> --probe-dir <DIR> --metrics-url <URL> --metrics-service <NAME> --journal-unit <UNIT> --journal-match <TEXT> [--group <LABEL=PREFIX>]... [--kstat-root <PATH>]
 czfs guard-proof
+czfs hide <TYPES>
 ```
 
 Every command takes `--events-wire` and `--events-out <FILE>` (see "Behaviour").
@@ -201,6 +203,17 @@ Layout verification (`layout verify`) is strictly read-only: it prints one
 event when an events file is named (see "Behaviour"), and exits `0` when every attached
 target matches (or is skipped) and `1` on drift. It never executes a write
 action.
+
+### `czfs hide <TYPES>`
+
+A service: it tags every mount of the named file system types (separated by
+commas, for example `nfs4,nfs,cifs` or `zfs,xfs,btrfs`) with `x-gvfs-hide` in
+`/run/mount/utab`, so that none shows as an ejectable Device in Thunar or
+Nautilus. It reconciles at the start and every 30 seconds, follows the mount
+table with `findmnt --poll` (util-linux, on `PATH`), and drops a record it made
+itself once the mount is gone. It runs until it is stopped, as root, in the
+mount namespace whose mounts it is to see. It takes over from the
+`gvfs-hide-mounts` program; `src/hide.rs` says how the records are treated.
 
 ## Declaration document (`--decl`)
 

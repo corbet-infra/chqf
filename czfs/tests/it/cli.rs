@@ -787,3 +787,15 @@ fn an_empty_events_variable_names_no_file() {
     assert!(!calls.is_empty());
     assert!(!text.contains("events"), "{text}");
 }
+
+#[test]
+fn hide_is_a_subcommand_that_asks_for_the_types() {
+    let help = common::run_gated(
+        || {},
+        Command::new(env!("CARGO_BIN_EXE_czfs")).args(["hide", "--help"]),
+    );
+    assert_eq!(help.status.code(), Some(0), "{help:?}");
+    assert!(stdout_text(&help).contains("<TYPES>"), "{help:?}");
+    let bare = common::run_gated(|| {}, Command::new(env!("CARGO_BIN_EXE_czfs")).arg("hide"));
+    assert_eq!(bare.status.code(), Some(2), "{bare:?}");
+}

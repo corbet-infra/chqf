@@ -81,6 +81,12 @@ enum Command {
     },
     /// Prove the immutable volume-root guard (root only).
     GuardProof,
+    /// Tag every mount of the named file system types `x-gvfs-hide`, and keep
+    /// on, so that none shows as an ejectable Device (needs `findmnt`).
+    Hide {
+        /// The file system types, separated by commas, as in `nfs4,nfs,cifs`.
+        types: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -274,6 +280,16 @@ fn run() -> Result<ExitCode> {
         Command::Layout { command } => match command {
             LayoutCommand::Verify { decl, sfdisk } => layout_verify(&decl, &sfdisk, &events),
         },
+        Command::Hide { types } => {
+            let types = types.split(',').map(str::to_string).collect();
+            czfs::hide::watch(&czfs::hide::Files::default(), &types).map_err(|source| {
+                Error::Io {
+                    path: czfs::hide::Files::default().utab,
+                    source,
+                }
+            })?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::ZilSample { command } => match *command {
             ZilCommand::Collect {
                 seconds,
