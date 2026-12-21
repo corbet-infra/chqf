@@ -3,7 +3,7 @@
 #   czfs          one static x86_64 Linux binary (musl, linked by the toolchain's own rust-lld), named
 #                 czfs-v<version>-x86_64-unknown-linux-musl. The crate has a git dependency (cdrv) on the forge;
 #                 `cargo build --locked` fetches it.
-#   contrib       a tarball of the contrib/ helper scripts (znapzend, scrub, views), entries sorted, owned by
+#   contrib       a tarball of the contrib/ helper scripts (znapzend, scrub, views, textfiles), entries sorted, owned by
 #                 0:0, mtime fixed to the commit time, so two builds give equal bytes.
 # The version and the output directory come from the release run; promotion adds SHA256SUMS.
 set -euo pipefail

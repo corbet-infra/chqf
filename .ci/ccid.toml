@@ -27,6 +27,7 @@ commands = [
   ["bash", "czfs/contrib/znapzend/znapzend-bootstrap.test.sh"],
   ["bash", "czfs/contrib/scrub/zpool-scrub-health.test.sh"],
   ["bash", "czfs/contrib/views/office-view-mount.test.sh"],
+  ["bash", "czfs/contrib/textfiles/o11y-zpool-textfile.test.sh"],
 ]
 
 # --- crfs ---------------------------------------------------------------------------------------------------------------------
