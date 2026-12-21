@@ -1,6 +1,6 @@
 [package]
 name = "czfs"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
 description = "Storage convergence and instance disks for the VM/GPU system"

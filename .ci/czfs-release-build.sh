@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # The files of a czfs release, made by the release run (`cidr release build`; the tests ran on the commit):
 #   czfs          one static x86_64 Linux binary (musl, linked by the toolchain's own rust-lld), named
-#                 czfs-v<version>-x86_64-unknown-linux-musl. The crate has a git dependency (cdrv) on the forge;
-#                 `cargo build --locked` fetches it.
+#                 czfs-v<version>-x86_64-unknown-linux-musl. The crate has git dependencies on the forge
+#                 (cdrv from chql, cevt from chqe); `cargo build --locked` fetches them.
+#   nixfs-zfs     one static x86_64 Linux binary beside czfs, named
+#                 nixfs-zfs-v<version>-x86_64-unknown-linux-musl, at the same version as czfs.
 #   contrib       a tarball of the contrib/ helper scripts (znapzend, scrub, views, textfiles), entries sorted, owned by
 #                 0:0, mtime fixed to the commit time, so two builds give equal bytes.
 # The version and the output directory come from the release run; promotion adds SHA256SUMS.
