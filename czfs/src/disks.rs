@@ -85,7 +85,7 @@ pub fn plan_create_zvol(
     plan.emit(log.emit(
         at,
         "disk.created",
-        Subject::Dataset(name.to_owned()),
+        Subject::dataset(name.to_owned()),
         Severity::Info,
         json!({
             "size_mib": size_mib,
@@ -144,7 +144,7 @@ pub fn plan_clone_image(
     plan.emit(log.emit(
         at,
         "image.cloned",
-        Subject::Dataset(target.to_owned()),
+        Subject::dataset(target.to_owned()),
         Severity::Info,
         json!({ "base": base, "snapshot": CLEAN }),
     ));
@@ -156,7 +156,7 @@ pub fn plan_clone_image(
     plan.emit(log.emit(
         at,
         "snapshot.created",
-        Subject::Dataset(target.to_owned()),
+        Subject::dataset(target.to_owned()),
         Severity::Info,
         json!({ "snapshot": CLEAN }),
     ));
@@ -175,7 +175,7 @@ pub fn plan_snapshot(dataset: &str, name: &str, log: &mut EventLog, at: Timestam
     plan.emit(log.emit(
         at,
         "snapshot.created",
-        Subject::Dataset(dataset.to_owned()),
+        Subject::dataset(dataset.to_owned()),
         Severity::Info,
         json!({ "snapshot": name }),
     ));
@@ -255,7 +255,7 @@ pub fn plan_reset(
     plan.emit(log.emit(
         at,
         "disk.reset",
-        Subject::Dataset(disk.dataset.clone()),
+        Subject::dataset(disk.dataset.clone()),
         Severity::Info,
         json!({
             "instance": disk.instance,
@@ -329,7 +329,7 @@ impl cdrv::DiskReset for DiskResetter<'_> {
         let first_seq = u64::try_from(self.events.borrow().len())
             .unwrap_or(u64::MAX)
             .saturating_add(1);
-        let mut log = EventLog::new(self.host.clone(), Source::Czfs, first_seq);
+        let mut log = EventLog::new(self.host.clone(), Source::CZFS, first_seq);
         let plan = plan_reset(disk, CLEAN, self.zfs, self.fs, &mut log, self.at).map_err(boxed)?;
         plan.run(self.runner).map_err(boxed)?;
         self.events.borrow_mut().extend(plan.events);

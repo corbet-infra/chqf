@@ -5,7 +5,7 @@
 //! an existing save worthless and removes it, and a failed restore keeps its
 //! image (it is the only evidence a human can inspect) and raises an event.
 
-use cdrv::{EventLog, Severity, Subject, Timestamp};
+use cdrv::{EventLog, Severity, Timestamp};
 use serde_json::json;
 
 use crate::disks::InstanceDisk;
@@ -56,7 +56,7 @@ pub fn plan_after_restore(
     let Some(save) = &disk.save_image else {
         return Ok(plan);
     };
-    let subject = Subject::Instance(disk.instance.clone());
+    let subject = cdrv::subject_instance(&disk.instance);
 
     match outcome {
         RestoreOutcome::Failed => {

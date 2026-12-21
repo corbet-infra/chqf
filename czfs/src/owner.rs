@@ -137,7 +137,7 @@ fn reconcile_one(
     report: &mut OwnershipReport,
 ) -> Result<()> {
     let shown = path.display().to_string();
-    let subject = || Subject::Dataset(shown.clone());
+    let subject = || Subject::dataset(shown.clone());
 
     if !owned.reconcile {
         report.carve_outs.push(path.to_path_buf());

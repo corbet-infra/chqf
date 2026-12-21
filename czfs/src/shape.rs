@@ -57,7 +57,7 @@ pub fn converge(
             plan.emit(log.emit(
                 at,
                 "dataset.drift",
-                Subject::Dataset(dataset),
+                Subject::dataset(dataset),
                 Severity::Warn,
                 json!({
                     "reason": "missing",
@@ -97,7 +97,7 @@ pub fn converge(
             plan.emit(log.emit(
                 at,
                 "dataset.drift",
-                Subject::Dataset(dataset.clone()),
+                Subject::dataset(dataset.clone()),
                 Severity::Warn,
                 json!({
                     "property": property,
@@ -114,7 +114,7 @@ pub fn converge(
             plan.emit(log.emit(
                 at,
                 "dataset.converged",
-                Subject::Dataset(dataset),
+                Subject::dataset(dataset),
                 Severity::Info,
                 json!({ "properties": wanted.keys().collect::<Vec<_>>() }),
             ));

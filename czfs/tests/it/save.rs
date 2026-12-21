@@ -1,6 +1,6 @@
 //! Save-image rules.
 
-use cdrv::{Severity, Subject};
+use cdrv::Severity;
 
 use czfs::disks::InstanceDisk;
 use czfs::fixture::FixtureFs;
@@ -58,7 +58,10 @@ fn a_failed_restore_keeps_its_image_and_raises_an_event() {
         .find(|event| event.kind == "save.failed_restore")
         .expect("a failed restore raises an event");
     assert_eq!(event.severity, Severity::Error);
-    assert_eq!(event.subject, Subject::Instance("example-vm".into()));
+    assert_eq!(
+        event.subject,
+        cdrv::subject_instance(&cdrv::InstanceId::from("example-vm"))
+    );
     assert_eq!(event.data["kept"], serde_json::json!(true));
 }
 

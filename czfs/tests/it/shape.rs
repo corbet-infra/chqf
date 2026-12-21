@@ -59,8 +59,7 @@ fn only_the_drifted_properties_are_set() {
     assert_eq!(changes[0].desired, "32K");
 
     assert!(converged.plan.events.iter().any(|event| {
-        event.kind == "dataset.drift"
-            && event.subject == cdrv::Subject::Dataset("tank/apps/data".into())
+        event.kind == "dataset.drift" && event.subject == cdrv::Subject::dataset("tank/apps/data")
     }));
 }
 
@@ -76,8 +75,7 @@ fn a_clean_dataset_reports_converged_and_plans_nothing() {
         "tank/media already matches its class"
     );
     assert!(converged.plan.events.iter().any(|event| {
-        event.kind == "dataset.converged"
-            && event.subject == cdrv::Subject::Dataset("tank/media".into())
+        event.kind == "dataset.converged" && event.subject == cdrv::Subject::dataset("tank/media")
     }));
 }
 

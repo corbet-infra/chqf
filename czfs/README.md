@@ -314,7 +314,7 @@ features.
 ### Events
 
 The library emits these event names through `cdrv::EventLog`, with source
-`cdrv::Source::Czfs`:
+`cdrv::Source::CZFS` (with `cdrv` consumed from `corbet-infra/chql`):
 
 | Event | Severity | When |
 | --- | --- | --- |

@@ -234,7 +234,7 @@ pub fn verify(
         plan.emit(log.emit(
             at,
             "layout.verified",
-            Subject::Host,
+            Subject::host(),
             Severity::Info,
             json!({ "skipped": "no layout targets declared" }),
         ));
@@ -272,7 +272,7 @@ pub fn verify(
         }
         let ok = target_report.ok();
         report.ok &= ok;
-        let subject = Subject::Dataset(name.clone());
+        let subject = Subject::dataset(name.clone());
         if ok {
             plan.emit(log.emit(
                 at,
