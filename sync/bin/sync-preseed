@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: LGPL-3.0-or-later
+# sync-preseed — the FIRST copy of one Syncthing folder from a remote host to this
+# machine, over the LAN only.
+#
+# WHY A TOOL AND NOT A PLAIN rsync. Syncthing's first scan compares path, size and mtime. A copy
+# that loses mtimes (`cp -r` without -p, `scp` without -p on an old client) makes every file look
+# changed, and the whole folder is transferred AGAIN — this time through any rate cap in effect
+# and, away from the LAN, over a slow uplink. So this tool
+#   * REFUSES unless the route to the remote host leaves through the LAN interface: `ip route get`
+#     must pick a source address inside the remote host's own /24 on a non-tunnel device. A mesh
+#     overlay (100.64.0.0/16), a VPN, a hotspot carrying only the overlay — all refused, never
+#     silently seeded over a slow link;
+#   * copies with `rsync -a` (mtimes, modes, symlinks) under `ionice -c3` (idle I/O) and `nice`,
+#     so the copy stays out of the way of interactive work;
+#   * NEVER DELETES: it fills an empty folder or resumes a partial one; anything already there is
+#     updated, not removed.
+#
+# Run it as the user that OWNS the folder, on the machine that HOLDS the folder (the local end).
+# It needs `rsync` and `find` locally and a BatchMode ssh key to the remote host as the same user.
+#
+# usage: sync-preseed [--dry-run] [--resume] [--host H] [--user U] <remote-path> <local-path>
+#
+#   sync-preseed --host 192.0.2.10 /mnt/source/photos /home/user/photos
+#
+# Then declare the folder on both ends and run sync-verify: with the pre-seed in place Syncthing
+# finds both sides equal and moves nothing.
+set -euo pipefail
+
+host=${SYNC_HOST:-${SRV_HOST:-}}
+user=${SYNC_USER:-${SRV_USER:-${USER:-$(id -un)}}}
+dry=0
+resume=0
+excludes=()
+ip_bin=${IP_BIN:-ip}
+ssh_bin=${SSH_BIN:-ssh}
+rsync_bin=${RSYNC_BIN:-rsync}
+
+usage() {
+  cat <<'EOF'
+usage: sync-preseed [--dry-run] [--resume] [--host H] [--user U] <remote-path> <local-path>
+
+  sync-preseed --host 192.0.2.10 /mnt/source/photos /home/user/photos
+
+Environment: SYNC_HOST or SRV_HOST (required unless --host is given), SYNC_USER or SRV_USER,
+IP_BIN, SSH_BIN, RSYNC_BIN (tool paths, default ip, ssh, rsync).
+
+A folder that ignores a subtree also pre-seeds without it: --exclude takes the same relative
+path the folder's ignore rules name (for example: --exclude archive).
+
+Refuses unless the route to the host leaves through the LAN; copies with rsync -a
+(mtimes preserved) at idle I/O priority; never deletes. Then declare the folder on both ends and
+run sync-verify.
+EOF
+  exit "${1:-0}"
+}
+die() { printf 'sync-preseed: %s\n' "$*" >&2; exit 1; }
+
+while (( $# )); do
+  case $1 in
+    --dry-run) dry=1 ;;
+    --resume) resume=1 ;;
+    --exclude) excludes+=("${2:?--exclude needs a relative path}"); shift ;;
+    --host) host=${2:?--host needs a value}; shift ;;
+    --user) user=${2:?--user needs a value}; shift ;;
+    -h|--help) usage 0 ;;
+    --) shift; break ;;
+    -*) die "unknown option '$1' (see --help)" ;;
+    *) break ;;
+  esac
+  shift
+done
+
+(( $# == 2 )) || usage 2
+src=$1
+dst=$2
+
+[[ -n $host ]] || die "missing --host (or SYNC_HOST/SRV_HOST): no default host is configured"
+
+[[ $src == /* ]] || die "the remote path must be absolute: '$src'"
+[[ $dst == /* ]] || die "the local path must be absolute: '$dst'"
+
+# ---- 1. the LAN guard -------------------------------------------------------------------------
+# The route must leave through an interface that carries an address in the remote host's own /24.
+# That single fact excludes every tunnel: a mesh overlay carries 100.64.0.0/16, a VPN its own
+# subnet, a hotspot something else again. The device deny-list is belt and braces for an
+# interface that carries both.
+route=$("$ip_bin" -4 route get "$host" 2>/dev/null) || die "no route to $host"
+dev=$(awk '{ for (i = 1; i < NF; i++) if ($i == "dev") print $(i + 1) }' <<<"$route")
+via=$(awk '{ for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1) }' <<<"$route")
+[[ -n $dev && -n $via ]] || die "cannot read the route to $host: '$route'"
+case $dev in
+  ygg*|tun*|tap*|wg*|tailscale*|zt*|docker*|virbr*|br-*|veth*|ip6tnl*|sit*)
+    die "the route to $host leaves through '$dev' ($via), a tunnel/overlay: run this on the LAN" ;;
+esac
+[[ ${via%.*} == "${host%.*}" ]] \
+  || die "the route to $host leaves through '$dev' with source $via, not an address in the LAN subnet ${host%.*}.0/24"
+# The /24 match above is only as good as the target: --host 100.64.2.6 would pass it over an overlay.
+[[ ${via} != 100.64.* && ${via} != 10.* && ${via} != 172.1[6-9].* && ${via} != 172.2[0-9].* && ${via} != 172.3[0-1].* ]] \
+  || die "the source address $via is not a LAN address (overlay/VPN): run this on the LAN"
+
+# ---- 2. both ends exist, and the destination is empty or a resumed attempt ---------------------
+[[ -d $dst ]] || die "no local directory '$dst' (create the directory first)"
+
+printf 'test -d "$1" && echo ok' \
+  | "$ssh_bin" -o BatchMode=yes -o ConnectTimeout=10 "$user@$host" bash -s -- "$src" >/dev/null 2>&1 \
+  || die "no '$src' on $user@$host (ssh key, path, or not a directory)"
+
+if (( ! resume )); then
+  stray=$(find "$dst" -mindepth 1 -maxdepth 1 \
+    ! -name .stfolder ! -name .stignore ! -name .stversions 2>/dev/null | head -n 1)
+  [[ -z $stray ]] \
+    || die "'$dst' is not empty (found '${stray##*/}'): a pre-seed must not overwrite a tree that already exists. Use --resume for a partial copy."
+fi
+
+# ---- 3. the copy ------------------------------------------------------------------------------
+printf 'sync-preseed: %s:%s -> %s over %s (%s)\n' "$user" "$src" "$dst" "$dev" "$via"
+command -v "$rsync_bin" >/dev/null || die "rsync is not installed"
+command -v "$ssh_bin" >/dev/null || die "ssh is not installed"
+
+# idle I/O and low CPU: the copy runs alongside interactive work.
+pre=()
+if ionice -c3 true 2>/dev/null; then pre+=(ionice -c3); fi
+if nice -n 19 true 2>/dev/null; then pre+=(nice -n 19); fi
+
+rsync_args=(-a --info=stats2,progress2 --human-readable)
+# Subtree the folder ignores: never seed it, or the local end would carry a second copy of a
+# tree that only the remote end serves.
+for e in "${excludes[@]}"; do rsync_args+=(--exclude "/${e%/}"); done
+(( dry )) && rsync_args+=(--dry-run)
+
+"${pre[@]}" "$rsync_bin" "${rsync_args[@]}" "$user@$host:$src/" "$dst/"
+
+(( dry )) && { echo "sync-preseed: dry run, nothing written"; exit 0; }
+
+# ---- 4. what is there now ---------------------------------------------------------------
+entries=$(find "$dst" -mindepth 1 \( -name .stfolder -o -name .stignore -o -name .stversions \) -prune -o -print | wc -l)
+files=$(find "$dst" -mindepth 1 \( -name .stfolder -o -name .stignore -o -name .stversions \) -prune -o -type f -print | wc -l)
+printf 'sync-preseed: %s entries (%s files) in %s\n' "$entries" "$files" "$dst"
+printf 'sync-preseed: next — declare the folder on both ends, then run sync-verify\n'

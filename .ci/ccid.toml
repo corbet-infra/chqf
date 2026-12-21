@@ -86,10 +86,16 @@ commands = [
 ]
 cache_tools = [["rustc", "-vV"], ["cargo", "--version"]]
 
+# --- sync ---------------------------------------------------------------------------------------------------------------------
+# Parameterized Syncthing pre-seed and verify helper scripts (stubbed ip, ssh, rsync and curl; offline).
+[checks.sync-tools]
+kind = "commands"
+commands = [["bash", "sync/tests/run.sh"]]
+
 [jobs.verify]
 scheduler = "forgejo"
 runs_on = "linux"
-checks = ["czfs-rust", "czfs-contrib", "crfs-fixtures", "cswd-test", "cswd-unit", "gvfs-hide-mounts-rust", "cjfs", "nixfs-zfs-rust"]
+checks = ["czfs-rust", "czfs-contrib", "crfs-fixtures", "cswd-test", "cswd-unit", "gvfs-hide-mounts-rust", "cjfs", "nixfs-zfs-rust", "sync-tools"]
 workflow = "ci"
 command = ["ccid:run-declared-checks"]
 

@@ -1,0 +1,325 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: LGPL-3.0-or-later
+# sync-verify — prove that ONE folder of a Syncthing pair is equal on both ends
+# and quiet in Syncthing.
+#
+# WHAT IT PROVES (every check runs; all must pass):
+#   tree     every path exists on both ends with the same type, size and mtime, and no path exists
+#            on only one side. Syncthing metadata (.stfolder, .stignore, .stversions) is excluded
+#            on both ends — it is per-machine by design.
+#   content  sha256 of up to N regular files, sampled evenly from the sorted path list. Both sides
+#            pick their sample the same deterministic way, so no list has to cross the wire.
+#   mesh     on each end: the folder is idle, needs nothing (needFiles 0, needBytes 0), has no
+#            errors, and exactly ONE device is connected — with the two ends naming EACH OTHER
+#            (the remote end's peer is this machine's own ID and the reverse), never a one-sided
+#            connection.
+#
+# Run it on the local machine: it holds one end's tree, reads the other end over BatchMode ssh,
+# and asks both Syncthing instances over their unix sockets (no TCP GUI; the API key stays in a
+# variable and is never printed).
+#
+# usage: sync-verify [options] <remote-path> <local-path>
+#
+#   sync-verify --host 192.0.2.10 --folder photos --remote-config /srv/syncthing/.config/syncthing \
+#       /mnt/source/photos /home/user/photos
+#
+# `--exclude REL` prunes a subtree the folder ignores: it must be given on both ends, so the tree
+# comparison and the content sample see the same set.
+#
+# options: --folder ID (required; env SYNC_FOLDER),
+#          --host H (required; env SYNC_HOST or SRV_HOST),
+#          --user U (env SYNC_USER or SRV_USER; default ${USER:-$(id -un)}),
+#          --remote-config DIR (required; env SYNC_REMOTE_CONFIG; alias --srv-config),
+#          --remote-socket PATH (/run/syncthing/gui.sock; alias --srv-socket),
+#          --local-config DIR (${HOME}/.local/state/syncthing),
+#          --local-socket PATH (${HOME}/.local/state/syncthing/gui.sock),
+#          --sample N (20), --wait SEC (0: do not wait for Syncthing to settle)
+# environment: SSH_BIN, CURL_BIN (tool paths, default ssh, curl)
+# exit: 0 all checks pass, 1 a check failed, 2 usage/refusal.
+set -euo pipefail
+
+folder=${SYNC_FOLDER:-}
+host=${SYNC_HOST:-${SRV_HOST:-}}
+user=${SYNC_USER:-${SRV_USER:-${USER:-$(id -un)}}}
+remote_config=${SYNC_REMOTE_CONFIG:-${SRV_CONFIG:-}}
+remote_socket=${SYNC_REMOTE_SOCKET:-${SRV_SOCKET:-/run/syncthing/gui.sock}}
+local_config=${SYNC_LOCAL_CONFIG:-${HOME}/.local/state/syncthing}
+local_socket=${SYNC_LOCAL_SOCKET:-${HOME}/.local/state/syncthing/gui.sock}
+ssh_bin=${SSH_BIN:-ssh}
+curl_bin=${CURL_BIN:-curl}
+sample_n=20
+wait_s=0
+excludes=()
+
+usage() {
+  cat <<'EOF'
+usage: sync-verify [options] <remote-path> <local-path>
+
+  sync-verify --host 192.0.2.10 --folder photos --remote-config /srv/syncthing/.config/syncthing \
+      /mnt/source/photos /home/user/photos
+
+Required: --host (or SYNC_HOST/SRV_HOST), --folder (or SYNC_FOLDER) and
+--remote-config (or SYNC_REMOTE_CONFIG); --srv-config and --srv-socket are kept as aliases of
+--remote-config and --remote-socket. --user defaults to the current user.
+Options: --remote-socket (default /run/syncthing/gui.sock), --local-config
+(default ~/.local/state/syncthing), --local-socket (default ~/.local/state/syncthing/gui.sock),
+--sample N (default 20), --wait SEC (default 0), --exclude REL.
+Exit: 0 all checks pass, 1 a check failed, 2 usage/refusal.
+EOF
+  exit "${1:-0}"
+}
+die() { printf 'sync-verify: %s\n' "$*" >&2; exit 2; }
+fail=0
+ok() { printf '  PASS  %s\n' "$*"; }
+no() { printf '  FAIL  %s\n' "$*"; fail=1; }
+
+while (( $# )); do
+  case $1 in
+    --folder) folder=${2:?--folder needs a value}; shift ;;
+    --host) host=${2:?--host needs a value}; shift ;;
+    --user) user=${2:?--user needs a value}; shift ;;
+    --remote-config|--srv-config) remote_config=${2:?--remote-config needs a value}; shift ;;
+    --remote-socket|--srv-socket) remote_socket=${2:?--remote-socket needs a value}; shift ;;
+    --local-config) local_config=${2:?--local-config needs a value}; shift ;;
+    --local-socket) local_socket=${2:?--local-socket needs a value}; shift ;;
+    --sample) sample_n=${2:?--sample needs a value}; shift ;;
+    --wait) wait_s=${2:?--wait needs a value}; shift ;;
+    --exclude) excludes+=("${2:?--exclude needs a relative path}"); shift ;;
+    -h|--help) usage 0 ;;
+    --) shift; break ;;
+    -*) die "unknown option '$1' (see --help)" ;;
+    *) break ;;
+  esac
+  shift
+done
+
+(( $# == 2 )) || usage 2
+remote_path=$1
+local_path=$2
+[[ $remote_path == /* && $local_path == /* ]] || die "both paths must be absolute"
+[[ -d $local_path ]] || die "no local tree '$local_path'"
+[[ -n $host ]] || die "missing --host (or SYNC_HOST/SRV_HOST)"
+[[ -n $folder ]] || die "missing --folder (or SYNC_FOLDER)"
+[[ -n $remote_config ]] || die "missing --remote-config (or SYNC_REMOTE_CONFIG)"
+
+tmp=$(mktemp -d)
+trap 'find "${tmp:-}" -depth -delete 2>/dev/null || true' EXIT
+
+# Every remote body is written to a file and piped into `bash -s`: ssh runs the remote command
+# through the remote user's shell and joins its arguments into ONE string, so a parameter pack
+# would be re-split there. Assignments in front of a single-quoted heredoc keep the body literal
+# and every value shell-quoted exactly once.
+ssh_run() { # $1 = local script file
+  "$ssh_bin" -o BatchMode=yes -o ConnectTimeout=10 "$user@$host" bash -s <"$1"
+}
+remote() { # $1 = 'name=value' assignments, $2 = body file
+  { printf '%s\n' "$1"; cat "$2"; } >"$tmp/remote.sh"
+  ssh_run "$tmp/remote.sh"
+}
+
+# ---- the two trees ----------------------------------------------------------------------------
+# The find expression that prunes the folder's extra-ignored subtrees. Same relative path on both
+# ends, so one helper builds it for the local tree and for the script sent to the remote host.
+prune_expr() { # $1 = the tree root; $2 = "esc" when the text goes into a GENERATED script
+  local out= e lp='(' rp=')'
+  [[ ${2:-} == esc ]] && { lp='\('; rp='\)'; }
+  for e in "${excludes[@]}"; do out+=" -path $(printf %q "$1/${e%/}") -o"; done
+  if [[ -n $out ]]; then printf '%s %s %s -prune -o' "$lp" "${out% -o}" "$rp"; fi
+}
+
+# The same pruning for the sample pass, which runs with paths relative to the root ("./archive").
+sample_excludes() {
+  local out= e
+  for e in "${excludes[@]}"; do out+=" -path $(printf %q "./${e%/}") -o"; done
+  if [[ -n $out ]]; then printf '( %s ) -prune -o' "${out% -o}"; fi
+}
+
+# "%y type, %s size, %T@ mtime, %P path relative to the root", NUL-separated so a name with a space
+# or a newline cannot split a record. Syncthing's own metadata is pruned at any depth.
+list_tree() {
+  local ex
+  ex=$(prune_expr "$1")
+  find "$1" -mindepth 1 \
+    \( -name .stfolder -o -name .stignore -o -name .stversions \) -prune -o \
+    $ex -printf '%y\t%s\t%T@\t%P\0'
+}
+
+cat >"$tmp/list.sh" <<REMOTE
+find "\$root" -mindepth 1 \\
+  \\( -name .stfolder -o -name .stignore -o -name .stversions \\) -prune -o \\
+  $(prune_expr "$remote_path" esc) -printf '%y\\t%s\\t%T@\\t%P\\0'
+REMOTE
+
+printf 'sync-verify: folder %s, %s:%s <-> %s\n' "$folder" "$user" "$remote_path" "$local_path"
+
+printf 'test -d "$root"\n' >"$tmp/test.sh"
+remote "root=$(printf %q "$remote_path")" "$tmp/test.sh" >/dev/null 2>&1 \
+  || die "no '$remote_path' on $user@$host"
+
+list_tree "$local_path" | sort -z >"$tmp/local"
+remote "root=$(printf %q "$remote_path")" "$tmp/list.sh" | sort -z >"$tmp/remote"
+
+count() { tr '\0' '\n' <"$1" | awk -F'\t' '{ c[$1]++ } END { printf "files=%d dirs=%d links=%d", c["f"], c["d"], c["l"] }'; }
+printf '  tree  remote: %s | local: %s\n' "$(count "$tmp/remote")" "$(count "$tmp/local")"
+
+if cmp -s "$tmp/remote" "$tmp/local"; then
+  ok "tree: same paths, types, sizes and mtimes on both ends"
+else
+  no "tree: the two ends differ (remote <-> local, first 20 lines)"
+  diff <(tr '\0' '\n' <"$tmp/remote") <(tr '\0' '\n' <"$tmp/local") | head -n 20 | sed 's/^/          /'
+fi
+
+# ---- content: a deterministic sample, hashed on each side ---------------------------------------
+# Same rule on both ends: sort the relative paths, take every floor(n/N)-th one. Equal trees make
+# that the same set of files without shipping a list across the wire.
+cat >"$tmp/sample.sh" <<'REMOTE'
+cd "$root" || exit 1
+find . -mindepth 1 \( -name .stfolder -o -name .stignore -o -name .stversions \) -prune -o \
+  $excl \
+  -type f -print0 \
+  | sort -z \
+  | awk -v RS='\0' -v max="$max" '
+      BEGIN { n = 0 }
+      { a[n++] = $0 }
+      END {
+        if (n == 0) exit 0
+        step = (n <= max) ? 1 : int(n / max) + 1
+        for (i = 0; i < n; i += step) printf "%s\0", a[i]
+      }' \
+  | while IFS= read -r -d '' p; do printf '%s\0' "${p#./}"; done \
+  | xargs -0 -r sha256sum
+REMOTE
+
+sample_local() {
+  local excl
+  excl=$(sample_excludes)
+  ( cd "$local_path" || exit 1
+    find . -mindepth 1 \( -name .stfolder -o -name .stignore -o -name .stversions \) -prune -o \
+      $excl \
+      -type f -print0 \
+      | sort -z \
+      | awk -v RS='\0' -v max="$sample_n" '
+          BEGIN { n = 0 }
+          { a[n++] = $0 }
+          END {
+            if (n == 0) exit 0
+            step = (n <= max) ? 1 : int(n / max) + 1
+            for (i = 0; i < n; i += step) printf "%s\0", a[i]
+          }' \
+      | while IFS= read -r -d '' p; do printf '%s\0' "${p#./}"; done \
+      | xargs -0 -r sha256sum )
+}
+
+sample_local | sort >"$tmp/local.sha"
+remote "root=$(printf %q "$remote_path"); max=$(printf %q "$sample_n"); excl=$(printf %q "$(sample_excludes)")" "$tmp/sample.sh" | sort >"$tmp/remote.sha"
+
+n_sha=$(wc -l <"$tmp/local.sha")
+n_remote_sha=$(wc -l <"$tmp/remote.sha")
+if (( n_sha == 0 )); then
+  no "content: the sample is empty"
+elif (( n_sha != n_remote_sha )); then
+  no "content: the two ends sampled a different number of files ($n_sha vs $n_remote_sha)"
+elif cmp -s "$tmp/remote.sha" "$tmp/local.sha"; then
+  ok "content: sha256 of ${n_sha} sampled files equal on both ends"
+else
+  no "content: the sampled copies differ"
+  diff "$tmp/remote.sha" "$tmp/local.sha" | head -n 10 | sed 's/^/          /'
+fi
+
+# ---- the mesh ---------------------------------------------------------------------------------
+# The API key lives in the instance's own config; it is read into a variable and never printed.
+cat >"$tmp/rest.sh" <<'REMOTE'
+key=$(sed -n "s:.*<apikey>\(.*\)</apikey>.*:\1:p" "$cfg/config.xml")
+[ -n "$key" ] || { echo "sync-verify: no api key in $cfg/config.xml" >&2; exit 1; }
+exec ${curlbin:-curl} -s --unix-socket "$sock" -H "X-API-Key: $key" "http://localhost$path"
+REMOTE
+
+rest_local() {
+  cfg=$local_config sock=$local_socket path=$1 curlbin=$curl_bin bash "$tmp/rest.sh"
+}
+rest_remote() {
+  remote "cfg=$(printf %q "$remote_config"); sock=$(printf %q "$remote_socket"); path=$(printf %q "$1"); curlbin=$(printf %q "$curl_bin")" "$tmp/rest.sh"
+}
+
+folder_status() {
+  printf '%s' "$1" | jq -r '[.state, .needFiles, .needBytes, .errors, .localFiles, .globalFiles] | @tsv'
+}
+connections() {
+  printf '%s' "$1" | jq -r '.connections | to_entries[]
+    | select(.value.connected)
+    | "\(.key)\t\(.value.primary.address // .value.address)\t\(.value.isLocal)\t\(.value.primary.type // "-")"'
+}
+my_id() { printf '%s' "$1" | jq -r '.myID'; }
+
+if (( wait_s > 0 )); then
+  deadline=$(( SECONDS + wait_s ))
+  while :; do
+    st=$(folder_status "$(rest_remote "/rest/db/status?folder=$folder" || true)" 2>/dev/null)
+    read -r state need_f need_b errors _ _ <<<"${st:-unknown 1 1 1 0 0}"
+    [[ $state == idle && $need_f == 0 && $need_b == 0 && $errors == 0 ]] && break
+    (( SECONDS < deadline )) || break
+    sleep 3
+  done
+fi
+
+peer_remote=
+peer_local=
+own_remote=
+own_local=
+for end in remote local; do
+  if [[ $end == remote ]]; then
+    status_json=$(rest_remote "/rest/db/status?folder=$folder") || status_json=
+    conn_json=$(rest_remote "/rest/system/connections") || conn_json=
+    id_json=$(rest_remote "/rest/system/status") || id_json=
+  else
+    status_json=$(rest_local "/rest/db/status?folder=$folder") || status_json=
+    conn_json=$(rest_local "/rest/system/connections") || conn_json=
+    id_json=$(rest_local "/rest/system/status") || id_json=
+  fi
+  [[ -n $status_json ]] || { no "mesh/$end: the Syncthing API did not answer over its socket"; continue; }
+  if ! jq -e '.state' >/dev/null 2>&1 <<<"$status_json"; then
+    no "mesh/$end: this end has no folder '$folder'"
+    continue
+  fi
+  [[ -n $conn_json ]] || conn_json='{}'
+  [[ -n $id_json ]] || id_json='{}'
+
+  if ! read -r state need_f need_b errors lf gf <<<"$(folder_status "$status_json")"; then
+    no "mesh/$end: the folder status is unreadable"
+    continue
+  fi
+  printf '  %-6s state=%s needFiles=%s needBytes=%s errors=%s localFiles=%s globalFiles=%s\n' \
+    "$end" "$state" "$need_f" "$need_b" "$errors" "${lf:-?}" "${gf:-?}"
+  if [[ $state == idle && $need_f == 0 && $need_b == 0 && $errors == 0 ]]; then
+    ok "mesh/$end: folder '$folder' is idle and needs nothing"
+  else
+    no "mesh/$end: folder '$folder' is not settled (state $state, need $need_f files / $need_b bytes, $errors errors)"
+  fi
+
+  own=$(my_id "$id_json")
+  mapfile -t peers < <(connections "$conn_json")
+  if (( ${#peers[@]} == 1 )); then
+    IFS=$'\t' read -r pid addr islocal ctype <<<"${peers[0]}"
+    ok "mesh/$end: connected to $pid via $addr (isLocal=$islocal, $ctype)"
+    if [[ $end == remote ]]; then peer_remote=$pid; own_remote=$own; else peer_local=$pid; own_local=$own; fi
+  else
+    no "mesh/$end: expected exactly one connected device, found ${#peers[@]}"
+  fi
+done
+
+# The two ends must name EACH OTHER — a device connected to a stale duplicate of itself, or a
+# one-sided connection, would otherwise look "connected".
+if [[ -n $peer_remote && -n $own_local && $peer_remote != "$own_local" ]]; then
+  no "mesh: remote is connected to $peer_remote, which is not the local device ID ($own_local)"
+fi
+if [[ -n $peer_local && -n $own_remote && $peer_local != "$own_remote" ]]; then
+  no "mesh: local is connected to $peer_local, which is not the remote device ID ($own_remote)"
+fi
+
+echo
+if (( fail == 0 )); then
+  echo "PASS: '$folder' is equal on both ends and quiet in Syncthing"
+  exit 0
+fi
+echo "FAIL: see the lines above"
+exit 1

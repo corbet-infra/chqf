@@ -16,6 +16,7 @@ its own directory, its own licence files and its own manifest.
 | `gvfs-hide-mounts` | Rust command (std only) | Tags every mount of a configured filesystem type with `x-gvfs-hide` in `/run/mount/utab`, so it never shows as an ejectable Device in Thunar/Nautilus. Moved in from infra `pkgs/gvfs-hide-mounts/` byte for byte (one unit test appended) | [`gvfs-hide-mounts/`](gvfs-hide-mounts/) (`src/`) | the infrastructure repository fetches the released static binary by version and checksum (`lib/gvfs-hide-mounts-pin.json`) |
 | `cjfs` | bash script (needs `jq` and `yq`) | One set of JuiceFS client settings for every volume: the shared gateway Deployment and every CSI mountPodPatch entry carry the required flags/options with no resource limits; documented exceptions are listed in environment variables. Moved in from `corbet-infra/cjfs` byte for byte | [`cjfs/`](cjfs/) (`bin/`, `tests/`) | the infrastructure repository fetches the released tarball by version and checksum (`lib/cjfs-pin.json`, when a caller exists); today no infra caller (`cjfs-check-options` is named nowhere in infra) |
 | `nixfs-zfs` | Rust command (std only) | Create-only convergence of ZFS datasets against a declared catalog, and a catalog generator for live pools (`converge`, `catalog`, `nodes`), driven by the shared `zfs-policy.json`. Moved in from `corbet-nix/nixfs-corbet-ch/tools/nixfs-zfs/` (plus `lib/zfs-policy.json`) | [`nixfs-zfs/`](nixfs-zfs/) (`src/`, `tests/`, `zfs-policy.json`) | the `czfs` release ships its static binary beside `czfs`; `corbet-nix/nixfs-corbet-ch` is to fetch that released binary from the next `czfs-v*` release |
+| `sync` | bash scripts | Parameterized Syncthing pre-seed and verify helpers: a LAN-guarded first copy (`sync-preseed`, `rsync -a` at idle I/O, never deletes) and an equality proof (`sync-verify`: tree, content sample and mesh over the unix-socket REST API). No host, user or path is defaulted. Moved in from `corbet-infra/infra-corbet-ch` `tools/` with every machine-specific default removed | [`sync/`](sync/) (`bin/`, `tests/`) | used by hand on the machines that hold the folders; no release |
 
 ## History
 
@@ -52,6 +53,7 @@ are never edited by hand):
 | `gvfs-hide-mounts` | `cargo fmt`, `cargo test` and `cargo clippy` of the crate |
 | `cjfs` | `bash cjfs/tests/run.sh` (the fixtures and a deliberately drifting copy; needs `jq` and `yq`) |
 | `nixfs-zfs` | `cargo fmt`, `cargo test` and `cargo clippy` of the crate |
+| `sync` | `bash sync/tests/run.sh` (stubbed `ip`, `ssh`, `rsync` and `curl`; offline) |
 
 `cswd`, `czfs`, `gvfs-hide-mounts` and `cjfs` have releases. They are built when dispatched, never on a commit:
 `swfs-tool` as one static x86_64 Linux binary and the SeaweedFS archive with our patches, `czfs` as one
@@ -72,4 +74,5 @@ The packages do not share one licence, so there is no licence file at the root. 
 terms in its own directory: `czfs/` is LGPL-3.0-only with the LGPL-3.0 linking exception (`LICENSE`,
 `LICENSE.md`, `LICENSES/`); `crfs/` and `cswd/` are LGPL-3.0-or-later (`LICENSE`, with the GPL text in
 `COPYING`); `gvfs-hide-mounts/` is MIT (`LICENSE`); `cjfs/` is LGPL-3.0-or-later (`LICENSE`, with the GPL text in `COPYING`);
-`nixfs-zfs/` is MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`).
+`nixfs-zfs/` is MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`); `sync/` is LGPL-3.0-or-later
+(`LICENSE`, with the GPL text in `COPYING`).
