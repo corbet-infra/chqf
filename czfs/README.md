@@ -91,7 +91,9 @@ Behaviour:
   would tell a reader of events that were lost.
 - A plan without `--apply` has no events. An applied plan is recorded after it
   ran, and of a run that failed only the findings (severity above `info`). A
-  write failure is one `czfs:` line and stops nothing.
+  write failure is one `czfs:` line and stops nothing; so is a lock on
+  `<FILE>.lock` that is not free within 5 seconds. An empty `CZFS_EVENTS_OUT`
+  names no file.
 - A declared dataset that is missing, and a declared path with no directory, get
   one `czfs:` line on standard error each.
 - Without `--apply`, the trailing summary is

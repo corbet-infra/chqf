@@ -744,3 +744,46 @@ fn of_a_run_with_a_failed_chown_only_the_findings_are_recorded() {
     );
     std::fs::remove_dir_all(&dir).expect("cleanup");
 }
+
+#[test]
+fn a_held_lock_is_waited_for_once_and_the_run_goes_on() {
+    let dir = scratch("events-busy");
+    let file = dir.join("events.jsonl");
+    let held = std::fs::File::create(dir.join("events.jsonl.lock")).expect("lock file");
+    held.lock().expect("lock");
+    let path = file.to_str().expect("utf-8").to_owned();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let args = ["--apply", "--events-out", path.as_str()];
+        let _ = sender.send(converge("events-busy-run", &args, &[], &WORKING));
+    });
+    let (output, calls) = receiver
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the run ends while the lock is held");
+    let text = stderr_text(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(!calls.is_empty());
+    assert_eq!(
+        text.matches("czfs: event not recorded: ").count(),
+        1,
+        "{text}"
+    );
+    assert!(json_lines(&text).is_empty());
+    assert!(!file.exists());
+    drop(held);
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+#[test]
+fn an_empty_events_variable_names_no_file() {
+    let (output, calls) = converge(
+        "events-empty",
+        &["--apply"],
+        &[("CZFS_EVENTS_OUT", "")],
+        &WORKING,
+    );
+    let text = stderr_text(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(!calls.is_empty());
+    assert!(!text.contains("events"), "{text}");
+}

@@ -1,9 +1,11 @@
 //! The `czfs` command: print a plan; execute it only with `--apply`; sample
 //! ZIL load; prove the volume-root guard.
 
+use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use cdrv::Timestamp;
 use clap::{Parser, Subcommand};
@@ -31,7 +33,7 @@ struct Cli {
     /// there are no events. `CZFS_HOST` names the host in them, else the
     /// kernel. A plan without `--apply` has none.
     #[arg(long, global = true, env = "CZFS_EVENTS_OUT")]
-    events_out: Option<PathBuf>,
+    events_out: Option<OsString>,
     #[command(subcommand)]
     command: Command,
 }
@@ -243,7 +245,11 @@ fn run() -> Result<ExitCode> {
     };
     let events = Events {
         wire,
-        out: cli.events_out,
+        // Set and empty, as a unit file may leave the variable, names no file.
+        out: cli
+            .events_out
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from),
     };
     match cli.command {
         Command::Plan { command } => match command {
@@ -504,6 +510,10 @@ fn zil_run(options: &RemoteOptions) -> Result<()> {
     Ok(())
 }
 
+/// How long an append waits for its turn at the events file. A run must never
+/// hang on whoever holds the lock: past this its events are not written.
+const EVENTS_WAIT_LIMIT: Duration = Duration::from_secs(5);
+
 /// Where a run's events go: the events file, when one is named, and each
 /// recorded line on standard error. Without a file there are no event lines:
 /// a number that no file keeps would tell a reader of events that were lost.
@@ -534,10 +544,12 @@ impl Events {
             .and_then(|host| cevt::EventsFile::new(path, &host, cdrv::Source::CZFS))
             .inspect_err(|error| eprintln!("czfs: events are not recorded: {error}"))
             .ok()
+            .map(|file| file.with_wait_limit(EVENTS_WAIT_LIMIT))
     }
 
     /// Append every event to the file and print it as written there. A failed
-    /// write is said and stops nothing.
+    /// write is said and stops nothing; a lock that is not free is waited for
+    /// once, not once per event.
     fn record(&self, events: &[cdrv::Event]) -> Result<()> {
         let Some(file) = self.file() else {
             return Ok(());
@@ -545,6 +557,10 @@ impl Events {
         for event in events {
             match file.append_event(cloud(event)?) {
                 Ok(written) => eprintln!("{}", self.line(&written)?),
+                Err(error @ cevt::EventsFileError::Busy(_)) => {
+                    eprintln!("czfs: event not recorded: {error}; nor any after it");
+                    break;
+                }
                 Err(error) => eprintln!("czfs: event not recorded: {error}"),
             }
         }
