@@ -103,7 +103,9 @@ pub fn converge(
     host: &str,
     at: Timestamp,
 ) -> Result<ConvergePlan> {
-    let mut log = EventLog::new(host, Source::from_name(Source::CZFS), 1);
+    // These numbers are placeholders from the clock, so that two passes never
+    // share one; whoever records an event takes the number its events file gives.
+    let mut log = EventLog::new(host, Source::from_name(Source::CZFS), at.as_millis());
     let (mut plan, shape) = shape::converge(decl, zfs, &mut log, at)?;
     let (ownership_plan, ownership) = owner::converge(decl, fs, &mut log, at)?;
     plan.absorb(ownership_plan);

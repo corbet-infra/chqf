@@ -8,7 +8,7 @@ use std::process::{Command, Output};
 
 use crate::common;
 
-fn scratch(name: &str) -> PathBuf {
+pub(crate) fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("czfs-cli-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
@@ -33,6 +33,16 @@ fn inherited_path(stubs: &Path) -> std::ffi::OsString {
 
 /// Run `czfs plan converge --apply` over the fixtures, with the owner and mode drift of `drifted`, and these stubs.
 fn converge_apply(name: &str, stubs: &[(&str, &str)]) -> (Output, Vec<String>) {
+    converge(name, &["--apply"], &[], stubs)
+}
+
+/// The same with these further arguments: `--apply`, or nothing for a plan that is only shown.
+pub(crate) fn converge(
+    name: &str,
+    extra: &[&str],
+    env: &[(&str, &str)],
+    stubs: &[(&str, &str)],
+) -> (Output, Vec<String>) {
     let dir = scratch(name);
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).expect("stub dir");
@@ -55,10 +65,15 @@ fn converge_apply(name: &str, stubs: &[(&str, &str)]) -> (Output, Vec<String>) {
     command
         .env("PATH", inherited_path(&bin))
         .env("CZFS_STUB_LOG", &log)
-        .args(["plan", "converge", "--apply", "--decl"])
+        .env("CZFS_HOST", "example-host")
+        .env_remove("CZFS_EVENTS_OUT")
+        .env_remove("CZFS_EVENTS_WIRE")
+        .envs(env.iter().copied())
+        .args(["plan", "converge", "--decl"])
         .arg(&decl_file)
         .arg("--state")
-        .arg(&state_file);
+        .arg(&state_file)
+        .args(extra);
     let output = common::run_gated(
         || {
             for (stub, body) in stubs {
@@ -424,8 +439,11 @@ fn run_layout(name: &str, decl_json: &str) -> Output {
         .env("PATH", inherited_path(&bin))
         .env("CZFS_STUB_LOG", &log)
         .env_remove("NIXSTORAGE_LAYOUT_VERIFY_CONFIG")
+        .env("CZFS_HOST", "example-host")
         .args(["layout", "verify", "--decl"])
-        .arg(&decl_file);
+        .arg(&decl_file)
+        .arg("--events-out")
+        .arg(dir.join("events.jsonl"));
     let output = common::run_gated(|| {}, &mut command);
     std::fs::remove_dir_all(&dir).expect("cleanup");
     output
@@ -456,6 +474,8 @@ fn layout_verify_via_env_var_skips_and_exits_zero() {
     command
         .env_remove("NIXSTORAGE_LAYOUT_VERIFY_CONFIG")
         .env("NIXSTORAGE_LAYOUT_VERIFY_CONFIG", &decl_file)
+        .env("CZFS_HOST", "example-host")
+        .env("CZFS_EVENTS_OUT", dir.join("events.jsonl"))
         .args(["layout", "verify"]);
     let output = common::run_gated(|| {}, &mut command);
     std::fs::remove_dir_all(&dir).expect("cleanup");
@@ -541,4 +561,186 @@ fn layout_verify_sfdisk_flag_is_accepted_without_invoking_stub_for_absent_device
         calls.is_empty(),
         "stub sfdisk must not run for an absent device: {calls:?}"
     );
+}
+
+#[test]
+fn events_written_to_a_file_go_on_across_runs() {
+    let dir = scratch("events");
+    let decl_file = dir.join("layout.json");
+    std::fs::write(&decl_file, r#"{"targets":{}}"#).expect("layout decl");
+    let file = dir.join("events.jsonl");
+
+    for _ in 0..2 {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_czfs"));
+        command
+            .env_remove("NIXSTORAGE_LAYOUT_VERIFY_CONFIG")
+            .env("CZFS_HOST", "example-host")
+            .args(["layout", "verify", "--decl"])
+            .arg(&decl_file)
+            .arg("--events-out")
+            .arg(&file);
+        let output = common::run_gated(|| {}, &mut command);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
+    }
+
+    let events: Vec<serde_json::Value> = std::fs::read_to_string(&file)
+        .expect("events file")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("one event per line"))
+        .collect();
+    assert_eq!(events.len(), 2);
+    for (event, seq) in events.iter().zip(1..) {
+        assert_eq!(event["type"], "layout.verified");
+        assert_eq!(event["source"], "czfs");
+        assert_eq!(event["host"], "example-host");
+        assert_eq!(event["seq"], seq);
+        assert_eq!(event["id"], format!("example-host/{seq}"));
+    }
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+fn json_lines(text: &str) -> Vec<serde_json::Value> {
+    text.lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str(line).expect("one event per line"))
+        .collect()
+}
+
+pub(crate) const WORKING: [(&str, &str); 3] =
+    [("zfs", "exit 0"), ("chown", "exit 0"), ("chmod", "exit 0")];
+
+#[test]
+fn a_plan_that_is_only_shown_has_no_events() {
+    let dir = scratch("events-shown");
+    let file = dir.join("events").join("events.jsonl");
+    let (output, calls) = converge(
+        "events-shown-run",
+        &["--events-out", file.to_str().expect("utf-8")],
+        &[],
+        &WORKING,
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
+    assert!(calls.is_empty(), "{calls:?}");
+    assert!(json_lines(&stderr_text(&output)).is_empty());
+    assert!(!dir.join("events").exists(), "no file, no .seq, no .lock");
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+#[test]
+fn without_a_file_there_are_no_event_lines() {
+    let (output, calls) = converge("events-none", &["--apply"], &[], &WORKING);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
+    assert!(!calls.is_empty());
+    assert!(json_lines(&stderr_text(&output)).is_empty());
+    assert!(stderr_text(&output).contains("czfs: applied "));
+}
+
+#[test]
+fn a_missing_dataset_is_in_the_ordinary_log() {
+    let dir = scratch("events-missing");
+    let decl = dir.join("decl.json");
+    std::fs::write(
+        &decl,
+        r#"{"classes":{"c":{"recordsize":"32K"}},"datasets":{"tank/not-there":{"class":"c"}},
+            "reconciler":{"leaves":{"/not-there":{"uid":1,"gid":1,"mode":"0700"}}}}"#,
+    )
+    .expect("decl");
+    let state = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/state.json");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_czfs"));
+    command
+        .env_remove("CZFS_EVENTS_OUT")
+        .args(["plan", "converge", "--decl"])
+        .arg(&decl)
+        .arg("--state")
+        .arg(&state);
+    let output = common::run_gated(|| {}, &mut command);
+    let text = stderr_text(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("czfs: missing dataset: tank/not-there (never created)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("czfs: no directory at /not-there (never created)"),
+        "{text}"
+    );
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+#[test]
+fn an_applied_plan_records_what_it_prints() {
+    let dir = scratch("events-applied");
+    let file = dir.join("events.jsonl");
+    let path = file.to_str().expect("utf-8");
+    let mut printed = Vec::new();
+    for run in ["events-applied-1", "events-applied-2"] {
+        let (output, _) = converge(run, &["--apply", "--events-out", path], &[], &WORKING);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
+        printed.extend(json_lines(&stderr_text(&output)));
+    }
+    let recorded = json_lines(&std::fs::read_to_string(&file).expect("events file"));
+    assert!(!recorded.is_empty());
+    assert_eq!(recorded, printed, "one event, one id, on both ways");
+    for (event, seq) in recorded.iter().zip(1..) {
+        assert_eq!(event["host"], "example-host");
+        assert_eq!(event["id"], format!("example-host/{seq}"));
+    }
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+#[test]
+fn of_a_failed_run_only_the_findings_are_recorded() {
+    let dir = scratch("events-failed");
+    let file = dir.join("events.jsonl");
+    let (output, _) = converge(
+        "events-failed-run",
+        &["--apply", "--events-out", file.to_str().expect("utf-8")],
+        &[],
+        &[("zfs", "exit 1"), ("chown", "exit 0"), ("chmod", "exit 0")],
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", stderr_text(&output));
+    let recorded = json_lines(&std::fs::read_to_string(&file).expect("events file"));
+    assert!(!recorded.is_empty());
+    assert!(recorded.iter().all(|event| event["severity"] != "info"));
+    assert_eq!(recorded, json_lines(&stderr_text(&output)));
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+#[test]
+fn an_events_file_that_cannot_be_written_does_not_stop_the_run() {
+    // A directory stands where the file goes.
+    let dir = scratch("events-unwritable");
+    let (output, calls) = converge(
+        "events-unwritable-run",
+        &["--apply", "--events-out", dir.to_str().expect("utf-8")],
+        &[],
+        &WORKING,
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
+    assert!(!calls.is_empty());
+    assert!(stderr_text(&output).contains("czfs: event not recorded: "));
+    assert!(json_lines(&stderr_text(&output)).is_empty());
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+/// A tolerated failure is a failed action too: nothing that was planned is then recorded as done.
+#[test]
+fn of_a_run_with_a_failed_chown_only_the_findings_are_recorded() {
+    let dir = scratch("events-chown");
+    let file = dir.join("events.jsonl");
+    let (output, _) = converge(
+        "events-chown-run",
+        &["--apply", "--events-out", file.to_str().expect("utf-8")],
+        &[],
+        &[("zfs", "exit 0"), ("chown", "exit 1"), ("chmod", "exit 0")],
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", stderr_text(&output));
+    let recorded = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(!recorded.is_empty());
+    assert!(
+        json_lines(&recorded)
+            .iter()
+            .all(|event| event["severity"] != "info")
+    );
+    std::fs::remove_dir_all(&dir).expect("cleanup");
 }

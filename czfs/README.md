@@ -27,6 +27,8 @@ czfs zil-sample run <MACHINE> [SECONDS] --ssh <COMMAND> --pool <POOL> --probe-di
 czfs guard-proof
 ```
 
+Every command takes `--events-wire` and `--events-out <FILE>` (see "Behaviour").
+
 | Command | Argument | Type | Required | Default | Meaning |
 | --- | --- | --- | --- | --- | --- |
 | `plan converge` | `--decl` | path | yes | — | the nixstorage-style declaration, as JSON |
@@ -78,10 +80,20 @@ Behaviour:
 
 - Every planned command is printed to standard output, one per line, rendered
   shell-style by `Action::render`.
-- Every event is printed to standard error as one JSON object per line.
-  The default shape is CloudEvents 1.0 JSON; `--events-wire legacy`
-  (or `CZFS_EVENTS_WIRE=legacy`) prints the pre-`cevt` legacy JSON shape
-  during rollout.
+- Events are kept in an events file, `--events-out <FILE>` (or
+  `CZFS_EVENTS_OUT`), written as CloudEvents 1.0 through `cevt`'s writer: its
+  numbers go on across runs (in `<FILE>.seq`; rotation moves only `<FILE>`).
+  Each recorded event is also printed to standard error as one JSON line, in
+  the shape chosen with `--events-wire` (or `CZFS_EVENTS_WIRE`): CloudEvents by
+  default, `legacy` for the pre-`cevt` JSON during rollout. `CZFS_HOST` names
+  the host in them, else the kernel.
+- Without an events file there are no event lines: a number that no file keeps
+  would tell a reader of events that were lost.
+- A plan without `--apply` has no events. An applied plan is recorded after it
+  ran, and of a run that failed only the findings (severity above `info`). A
+  write failure is one `czfs:` line and stops nothing.
+- A declared dataset that is missing, and a declared path with no directory, get
+  one `czfs:` line on standard error each.
 - Without `--apply`, the trailing summary is
   `czfs: N action(s) planned; nothing runs without --apply`.
 - With `--apply`, the actions run in order through `CommandRunner` and the
@@ -183,8 +195,8 @@ and still run only with `--apply`.
 Layout verification (`layout verify`) is strictly read-only: it prints one
 `PASS` / `FAIL` / `SKIP` line per check to standard output (including
 `SKIP  <name>: device not attached` for an absent device and
-`SKIP  no layout targets declared` for an empty declaration), emits each
-event as one JSON line to standard error, and exits `0` when every attached
+`SKIP  no layout targets declared` for an empty declaration), records each
+event when an events file is named (see "Behaviour"), and exits `0` when every attached
 target matches (or is skipped) and `1` on drift. It never executes a write
 action.
 

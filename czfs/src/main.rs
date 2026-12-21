@@ -26,6 +26,12 @@ struct Cli {
     /// default from `CZFS_EVENTS_WIRE`, else `cloud_events`).
     #[arg(long, global = true, env = "CZFS_EVENTS_WIRE")]
     events_wire: Option<String>,
+    /// Append the events to this file (CloudEvents 1.0, one per line), whose
+    /// numbers go on across runs, and print each recorded line; without it
+    /// there are no events. `CZFS_HOST` names the host in them, else the
+    /// kernel. A plan without `--apply` has none.
+    #[arg(long, global = true, env = "CZFS_EVENTS_OUT")]
+    events_out: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -235,6 +241,10 @@ fn run() -> Result<ExitCode> {
         Ok(wire) => wire,
         Err(code) => return Ok(code),
     };
+    let events = Events {
+        wire,
+        out: cli.events_out,
+    };
     match cli.command {
         Command::Plan { command } => match command {
             PlanCommand::Converge {
@@ -243,7 +253,7 @@ fn run() -> Result<ExitCode> {
                 zfs,
                 apply,
             } => {
-                plan_converge(&decl, state.as_deref(), &zfs, apply, wire)?;
+                plan_converge(&decl, state.as_deref(), &zfs, apply, &events)?;
                 Ok(ExitCode::SUCCESS)
             }
             PlanCommand::Reset {
@@ -251,12 +261,12 @@ fn run() -> Result<ExitCode> {
                 state,
                 apply,
             } => {
-                plan_reset_command(&instance, &state, apply, wire)?;
+                plan_reset_command(&instance, &state, apply, &events)?;
                 Ok(ExitCode::SUCCESS)
             }
         },
         Command::Layout { command } => match command {
-            LayoutCommand::Verify { decl, sfdisk } => layout_verify(&decl, &sfdisk, wire),
+            LayoutCommand::Verify { decl, sfdisk } => layout_verify(&decl, &sfdisk, &events),
         },
         Command::ZilSample { command } => match *command {
             ZilCommand::Collect {
@@ -343,7 +353,7 @@ fn plan_converge(
     state_path: Option<&Path>,
     zfs_program: &str,
     apply: bool,
-    wire: EventsWire,
+    events: &Events,
 ) -> Result<()> {
     let decl: Declaration = read_json(decl_path, "declaration")?;
     let converged = match state_path {
@@ -361,19 +371,27 @@ fn plan_converge(
             now(),
         )?,
     };
+    // What no action of the plan shows belongs in the ordinary log.
+    for dataset in &converged.report.shape.missing {
+        eprintln!("czfs: missing dataset: {dataset} (never created)");
+    }
+    for path in &converged.report.ownership.absent {
+        eprintln!("czfs: no directory at {} (never created)", path.display());
+    }
     print_plan(
         &converged.plan,
         apply,
         Some(&converged.report.ownership.skipped),
-        wire,
+        events,
     )
 }
 
-fn layout_verify(decl_path: &Path, sfdisk_program: &str, wire: EventsWire) -> Result<ExitCode> {
+fn layout_verify(decl_path: &Path, sfdisk_program: &str, events: &Events) -> Result<ExitCode> {
     let decl: LayoutDecl = read_json(decl_path, "layout declaration")?;
     let tables = CommandSfdisk::with_program(sfdisk_program);
-    let mut log = cdrv::EventLog::new(hostname(), cdrv::Source::from_name(cdrv::Source::CZFS), 1);
-    let (plan, report) = czfs::layout::verify(&decl, &tables, &mut log, now())?;
+    let at = now();
+    let mut log = builder_log(at);
+    let (plan, report) = czfs::layout::verify(&decl, &tables, &mut log, at)?;
 
     if decl.targets.is_empty() {
         println!("SKIP  no layout targets declared");
@@ -399,7 +417,7 @@ fn layout_verify(decl_path: &Path, sfdisk_program: &str, wire: EventsWire) -> Re
         }
     }
 
-    print_events(&plan.events, wire)?;
+    events.record(&plan.events)?;
 
     Ok(if report.ok {
         ExitCode::SUCCESS
@@ -412,7 +430,7 @@ fn plan_reset_command(
     instance: &str,
     state_path: &Path,
     apply: bool,
-    wire: EventsWire,
+    events: &Events,
 ) -> Result<()> {
     let state: FixtureState = read_json(state_path, "state")?;
     let disk = state
@@ -422,9 +440,10 @@ fn plan_reset_command(
         .ok_or_else(|| Error::UnknownInstance(instance.to_owned()))?;
     let zfs = FixtureZfs::new(&state);
     let fs = FixtureFs::new(&state);
-    let mut log = cdrv::EventLog::new(hostname(), cdrv::Source::from_name(cdrv::Source::CZFS), 1);
-    let plan = plan_reset(&disk, CLEAN, &zfs, &fs, &mut log, now())?;
-    print_plan(&plan, apply, None, wire)
+    let at = now();
+    let mut log = builder_log(at);
+    let plan = plan_reset(&disk, CLEAN, &zfs, &fs, &mut log, at)?;
+    print_plan(&plan, apply, None, events)
 }
 
 fn zil_collect(options: &CollectOptions) -> Result<()> {
@@ -485,43 +504,69 @@ fn zil_run(options: &RemoteOptions) -> Result<()> {
     Ok(())
 }
 
-/// Print every event as one JSON line on standard error, in the chosen
-/// wire shape. Legacy keeps today's conversion; CloudEvents never falls
-/// back to legacy, so a run's event stream stays one shape.
-fn print_events(events: &[cdrv::Event], wire: EventsWire) -> Result<()> {
-    for event in events {
-        let line = match wire {
-            EventsWire::Legacy => {
-                let legacy = event.to_legacy().map_err(|error| Error::Json {
-                    what: "event".to_owned(),
-                    source: serde_json::Error::io(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        error.to_string(),
-                    )),
-                })?;
-                serde_json::to_string(&legacy).map_err(|error| Error::Json {
-                    what: "event".to_owned(),
-                    source: error,
-                })?
-            }
-            EventsWire::CloudEvents => {
-                let cloud =
-                    cevt::Event::from_legacy(event.to_legacy().map_err(|error| Error::Json {
-                        what: "event".to_owned(),
-                        source: serde_json::Error::io(std::io::Error::new(
-                            std::io::ErrorKind::InvalidData,
-                            error.to_string(),
-                        )),
-                    })?);
-                serde_json::to_string(&cloud).map_err(|error| Error::Json {
-                    what: "event".to_owned(),
-                    source: error,
-                })?
-            }
-        };
-        eprintln!("{line}");
+/// Where a run's events go: the events file, when one is named, and each
+/// recorded line on standard error. Without a file there are no event lines:
+/// a number that no file keeps would tell a reader of events that were lost.
+struct Events {
+    wire: EventsWire,
+    out: Option<PathBuf>,
+}
+
+impl Events {
+    /// The line of one event, in the chosen wire shape. CloudEvents never falls
+    /// back to legacy, so a run's event stream stays one shape.
+    fn line(&self, event: &cevt::Event) -> Result<String> {
+        match self.wire {
+            EventsWire::Legacy => serde_json::to_string(&event.to_legacy().map_err(event_error)?),
+            EventsWire::CloudEvents => serde_json::to_string(event),
+        }
+        .map_err(|source| Error::Json {
+            what: "event".to_owned(),
+            source,
+        })
     }
-    Ok(())
+
+    /// The events file, if one is named. A host that names no machine gives
+    /// none: it is said, and the run goes on.
+    fn file(&self) -> Option<cevt::EventsFile> {
+        let path = self.out.as_ref()?;
+        cevt::host_name(std::env::var("CZFS_HOST").ok().as_deref())
+            .and_then(|host| cevt::EventsFile::new(path, &host, cdrv::Source::CZFS))
+            .inspect_err(|error| eprintln!("czfs: events are not recorded: {error}"))
+            .ok()
+    }
+
+    /// Append every event to the file and print it as written there. A failed
+    /// write is said and stops nothing.
+    fn record(&self, events: &[cdrv::Event]) -> Result<()> {
+        let Some(file) = self.file() else {
+            return Ok(());
+        };
+        for event in events {
+            match file.append_event(cloud(event)?) {
+                Ok(written) => eprintln!("{}", self.line(&written)?),
+                Err(error) => eprintln!("czfs: event not recorded: {error}"),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The CloudEvents form of an event of the library.
+fn cloud(event: &cdrv::Event) -> Result<cevt::Event> {
+    Ok(cevt::Event::from_legacy(
+        event.to_legacy().map_err(event_error)?,
+    ))
+}
+
+fn event_error(error: impl std::fmt::Display) -> Error {
+    Error::Json {
+        what: "event".to_owned(),
+        source: serde_json::Error::io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            error.to_string(),
+        )),
+    }
 }
 
 /// Print the plan and, with `apply`, run it.
@@ -536,20 +581,32 @@ fn print_plan(
     plan: &Plan,
     apply: bool,
     planning_skips: Option<&[String]>,
-    wire: EventsWire,
+    events: &Events,
 ) -> Result<()> {
     for action in &plan.actions {
         println!("{}", action.render());
     }
-    print_events(&plan.events, wire)?;
     let mut skipped = 0_usize;
     for line in planning_skips.unwrap_or_default() {
         eprintln!("czfs: skipped: {line}");
         skipped += 1;
     }
     let mut failed = 0_usize;
+    // A plan that is only shown has no events; one that is run has them once it
+    // has run.
     if apply {
-        for line in plan.run(&CommandRunner)? {
+        let ran = plan.run(&CommandRunner);
+        // Of a run in which an action failed, only the findings hold: nothing
+        // it planned to do is told as done.
+        let whole = ran.as_ref().is_ok_and(Vec::is_empty);
+        let holds: Vec<cdrv::Event> = plan
+            .events
+            .iter()
+            .filter(|event| whole || event.severity != cdrv::Severity::Info)
+            .cloned()
+            .collect();
+        events.record(&holds)?;
+        for line in ran? {
             eprintln!("czfs: skipped: {line}");
             skipped += 1;
             failed += 1;
@@ -591,6 +648,16 @@ fn now() -> Timestamp {
             u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
         });
     Timestamp::from_millis(millis)
+}
+
+/// A log to build events with. Its host and numbers are never shown: the events
+/// file gives each event its own.
+fn builder_log(at: Timestamp) -> cdrv::EventLog {
+    cdrv::EventLog::new(
+        hostname(),
+        cdrv::Source::from_name(cdrv::Source::CZFS),
+        at.as_millis(),
+    )
 }
 
 fn hostname() -> String {

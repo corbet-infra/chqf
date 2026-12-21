@@ -1,8 +1,8 @@
 //! Event catalogue conformance and byte-equal `cevt` codec compatibility.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cdrv::{Event as CdrvEvent, SectorSize, Severity};
 
@@ -11,7 +11,7 @@ use czfs::fixture::{FixtureFs, FixtureTables, FixtureZfs};
 use czfs::layout::{LayoutDecl, verify};
 use czfs::save::{RestoreOutcome, plan_after_restore};
 
-use crate::common;
+use crate::{cli, common};
 
 const EMITTED_KINDS: [&str; 10] = [
     "dataset.converged",
@@ -271,21 +271,21 @@ fn fixture_events_are_byte_equal_through_legacy_and_cloudevents_codec() {
     assert!(saw_error, "fixture events must cover Severity::Error");
 }
 
+/// An applied pass with an events file of its own: only such a run has event lines.
 fn run_converge(extra_args: &[&str], wire_env: Option<&str>) -> Output {
-    let decl = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/declaration.json");
-    let state = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/state.json");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_czfs"));
-    command.env_remove("CZFS_EVENTS_WIRE");
-    if let Some(value) = wire_env {
-        command.env("CZFS_EVENTS_WIRE", value);
-    }
-    command.args(extra_args);
-    command
-        .args(["plan", "converge", "--decl"])
-        .arg(&decl)
-        .arg("--state")
-        .arg(&state);
-    common::run_gated(|| {}, &mut command)
+    static RUNS: AtomicUsize = AtomicUsize::new(0);
+    let run = format!("wire-{}", RUNS.fetch_add(1, Ordering::Relaxed));
+    let dir = cli::scratch(&format!("{run}-events"));
+    let file = dir.join("events.jsonl");
+    let mut args = vec!["--apply", "--events-out", file.to_str().expect("utf-8")];
+    args.extend(extra_args);
+    let env: Vec<_> = wire_env
+        .map(|value| ("CZFS_EVENTS_WIRE", value))
+        .into_iter()
+        .collect();
+    let (output, _) = cli::converge(&run, &args, &env, &cli::WORKING);
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+    output
 }
 
 fn stderr_event_lines(output: &Output) -> Vec<String> {

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `--events-out FILE` (or `CZFS_EVENTS_OUT`) records the events in a file whose numbers go on across runs, and prints each recorded line on standard error.
+- Without an events file no event lines are printed, and a plan without `--apply` has no events. Missing datasets and absent paths are told in the ordinary log.
+
 ## 0.2.0
 
 - `cdrv` now comes from `corbet-infra/chql` with `cevt` from `corbet-infra/chqe`; CloudEvents 1.0 is the default stderr event wire, with `--events-wire legacy` as an opt-in.
