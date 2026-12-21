@@ -442,6 +442,18 @@ ansible-playbook corbet.cswd.seaweedfs_volume -e target=host-a -e seaweedfs_volu
 
 The first run installs and configures; the last one starts (and restarts on change) the enabled units.
 
+## Taking a new storage server into the tier
+
+This collection is kept as a living capability: the former `cld` cluster is retired and MEGA S4 is the active S3 backend, but with new rented boxes the same roles, patches and `swfs-tool` roll take a new SeaweedFS storage cluster in.
+
+1. Prepare the account with the sibling box-basics collection `corbet.cpmd` (facts, debloat, hardening, TLS leaf) and collect its fact sheet; add the box to the fleet inventory with its facts file and per-box ports.
+
+2. Point `group_vars/swfs.yml` at the cluster (master list and per-box ports) and run `corbet.cswd.seaweedfs_volume` with `--check --diff` first, then for real, then with `seaweedfs_volume_start=true` to start the units (see the commands under `## Minimal usage` above).
+
+3. Verify identities and roll further changes box by box with `swfs-tool verify-identities` and `swfs-tool roll [--check] <boxes…>` (each subcommand is documented in the `## \`swfs-tool\` (Rust crate)` section above).
+
+Private fleet facts (host names, addresses, ports, credentials) stay in the private fleet repository that consumes this collection, never in this public collection; synthetic examples in this README (`192.0.2.0/24`, `host-a`) are documentation addresses only.
+
 ## Integration with the family
 
 - `galaxy.yml` declares `corbet.cpmd >= 0.1.0`; the role calls `corbet.cpmd.tls` for the leaf certificate and the
