@@ -65,7 +65,7 @@ dependencies = [
 [[package]]
 name = "cevt"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-infra/chqe.git?branch=main#4ff3d9e333756e42d2ad93064c538f98bbfde858"
+source = "git+https://git.corbet.ch/corbet-infra/chqe.git?branch=main#0a780eced278a4ddbe36b9576d6fb90b0a761662"
 dependencies = [
  "serde",
  "serde_json",
