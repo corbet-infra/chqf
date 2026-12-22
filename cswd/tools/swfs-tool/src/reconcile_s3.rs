@@ -62,8 +62,8 @@ impl AdminRunner for RealAdminRunner {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+            .inspect_err(|e| eprintln!("cannot run {}: {e}", self.binary.display()))
+            .is_ok_and(|s| s.success())
     }
 }
 
@@ -106,8 +106,9 @@ fn parse_wait(value: Option<String>) -> Result<u64, String> {
 /// resolves the per-entry key variables, `runner` runs the admin
 /// commands, `sleep` waits one second between readiness polls and
 /// `log_fn` receives one message at a time (without the
-/// `cvgw reconcile: ` prefix). Always returns 0: one bad entry must
-/// never kill the gateway pod.
+/// `cvgw reconcile: ` prefix). Every entry is tried; the result is 1 if
+/// one failed or the admin endpoint never answered, else 0. A hook that
+/// must not fail its pod ignores that status itself.
 pub fn run_reconcile<R, S, E, L>(
     entries: &[BucketEntry],
     env_lookup: E,
@@ -134,9 +135,10 @@ where
     }
     if !ready {
         log_fn("FAILED the admin endpoint did not answer; no identity reconciled");
-        return 0;
+        return 1;
     }
 
+    let mut failed = false;
     for entry in entries {
         let access = env_lookup(&entry.access_env).filter(|v| !v.is_empty());
         let secret = env_lookup(&entry.secret_env).filter(|v| !v.is_empty());
@@ -147,6 +149,7 @@ where
                     "FAILED {}: {} or {} is not set",
                     entry.bucket, entry.access_env, entry.secret_env
                 ));
+                failed = true;
                 continue;
             }
         };
@@ -172,6 +175,7 @@ where
         ]);
         if !user_ok {
             log_fn(&format!("FAILED {}", entry.bucket));
+            failed = true;
             continue;
         }
         let bucket_ok = runner.admin(&[
@@ -189,12 +193,13 @@ where
         ]);
         if !bucket_ok {
             log_fn(&format!("FAILED {}", entry.bucket));
+            failed = true;
             continue;
         }
     }
 
     log_fn("done (failures, if any, are listed above)");
-    0
+    i32::from(failed)
 }
 
 /// CLI entry with an injectable environment lookup (production passes
@@ -357,7 +362,7 @@ mod tests {
             ..Default::default()
         };
         let (code, logs, _sleeps) = run(&entries, &env, &mut runner, 30);
-        assert_eq!(code, 0);
+        assert_eq!(code, 1);
         assert!(
             runner
                 .calls
@@ -439,7 +444,7 @@ mod tests {
             ..Default::default()
         };
         let (code, logs, sleeps) = run(&entries, &env, &mut runner, 3);
-        assert_eq!(code, 0);
+        assert_eq!(code, 1);
         assert_eq!(
             logs,
             vec!["FAILED the admin endpoint did not answer; no identity reconciled"]
@@ -480,12 +485,29 @@ mod tests {
         let env = env_of(&[("A1", "user-a"), ("S1", "pw-a")]);
         let mut runner = FakeAdmin::default();
         let (code, logs, _sleeps) = run(&entries, &env, &mut runner, 0);
-        assert_eq!(code, 0);
+        assert_eq!(code, 1);
         assert!(runner.calls.is_empty(), "calls: {:?}", runner.calls);
         assert_eq!(
             logs,
             vec!["FAILED the admin endpoint did not answer; no identity reconciled"]
         );
+    }
+
+    #[test]
+    fn a_gateway_binary_that_cannot_start_is_a_failed_run() {
+        let entries = [entry("b1", "A1", "S1")];
+        let env = env_of(&[("A1", "user-a"), ("S1", "pw-a")]);
+        let mut runner = RealAdminRunner::new(
+            PathBuf::from("/nonexistent/versitygw"),
+            "a".to_owned(),
+            "s".to_owned(),
+            "http://127.0.0.1:1".to_owned(),
+        );
+        let mut logs: Vec<String> = Vec::new();
+        let code = run_reconcile(&entries, &env, &mut runner, &mut |_| {}, 1, &mut |m| {
+            logs.push(m.to_owned())
+        });
+        assert_eq!(code, 1, "{logs:?}");
     }
 
     fn temp_json(content: &str) -> PathBuf {

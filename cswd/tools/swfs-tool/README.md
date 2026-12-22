@@ -85,9 +85,12 @@ replacement of `cvgw-reconcile`, meant as a container postStart hook. It reads a
 JSON list of `{bucket, access_env, secret_env}` entries and makes the VersityGW
 users and bucket owners match it: each entry's user is created or updated from
 the environment variables named in the list, then its bucket is created or taken
-over. Entries are independent — a failure is only logged and the run always
-ends 0 unless its own invocation is broken (bad JSON, missing root credential,
-bad `CVGW_WAIT`), which ends 2 before any reconciliation. The root credential
+over. Entries are independent: a failure is logged and the others are still
+tried. The run ends 1 if an entry failed or the admin endpoint never answered
+(also when `versitygw` cannot be started), 2 before any reconciliation if the
+invocation is broken (bad JSON, missing root credential, bad `CVGW_WAIT`), else
+0. A Kubernetes postStart hook must call it with `|| true`, since a failing
+hook kills the pod. The root credential
 comes from `ROOT_ACCESS_KEY`/`ROOT_SECRET_KEY`, the endpoint from
 `ADMIN_ENDPOINT_URL` (default `http://127.0.0.1:7071`), and `CVGW_WAIT` bounds
 the readiness poll (default 30 seconds); credentials are passed to the child

@@ -368,3 +368,68 @@ fn a_declaration_the_old_jq_filters_could_not_read_is_refused() {
         );
     }
 }
+
+/// A tree with more mis-owned paths than one command line holds.
+struct ManyPaths<'a> {
+    inner: FixtureFs<'a>,
+}
+
+impl czfs::Fs for ManyPaths<'_> {
+    fn meta(&self, path: &std::path::Path) -> czfs::Result<Option<czfs::fs::FileMeta>> {
+        self.inner.meta(path)
+    }
+
+    fn mis_owned(
+        &self,
+        root: &std::path::Path,
+        _uid: u32,
+        _gid: u32,
+        _prune: &[std::path::PathBuf],
+    ) -> czfs::fs::Walk {
+        czfs::fs::Walk {
+            paths: (0..40_000)
+                .map(|n| root.join(format!("an-ordinary-file-name-of-some-length-{n:08}.data")))
+                .collect(),
+            skipped: Vec::new(),
+        }
+    }
+}
+
+#[test]
+fn a_tree_too_long_for_one_call_takes_several_that_all_start() {
+    let state = drifted_state();
+    let converged = czfs::converge(
+        &common::declaration(),
+        &FixtureZfs::new(&state),
+        &ManyPaths {
+            inner: FixtureFs::new(&state),
+        },
+        "example-host",
+        common::at(),
+    )
+    .expect("converge");
+    let chowns: Vec<_> = converged
+        .plan
+        .actions
+        .iter()
+        .filter(|action| action.argv[0] == "chown")
+        .collect();
+    let covered: usize = chowns.iter().map(|action| action.argv.len() - 3).sum();
+    let wanted: usize = converged
+        .report
+        .ownership
+        .changes
+        .iter()
+        .filter(|change| change.field == "owner")
+        .map(|change| change.paths)
+        .sum();
+    assert!(wanted >= 40_000);
+    assert_eq!(covered, wanted, "every path is in one of the calls");
+    // the real runner starts each of them: `true` takes the place of `chown`
+    for action in chowns {
+        let mut argv = action.argv.clone();
+        argv[0] = "true".to_owned();
+        czfs::plan::Runner::run(&czfs::plan::CommandRunner, &czfs::plan::Action::new(argv))
+            .expect("the call fits the kernel's limit");
+    }
+}

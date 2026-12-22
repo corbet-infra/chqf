@@ -44,6 +44,17 @@ impl Action {
         }
     }
 
+    /// [`render`](Self::render) for an error line: a call with many arguments
+    /// names the first few and counts the rest.
+    fn render_short(&self) -> String {
+        const SHOWN: usize = 6;
+        if self.argv.len() <= SHOWN {
+            return self.render();
+        }
+        let shown = Self::new(self.argv[..SHOWN].iter().cloned()).render();
+        format!("{shown} ... ({} more arguments)", self.argv.len() - SHOWN)
+    }
+
     /// The action as a shell would word it.
     #[must_use]
     pub fn render(&self) -> String {
@@ -96,16 +107,29 @@ impl Runner for CommandRunner {
         let output = std::process::Command::new(program)
             .args(args)
             .output()
-            .map_err(|error| Error::command(&action.argv, error.to_string()))?;
+            .map_err(|error| Error::Command {
+                command: action.render_short(),
+                message: format!("could not be started: {error}"),
+            })?;
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(Error::Command {
-                command: action.render(),
-                message: stderr.trim().to_owned(),
+                command: action.render_short(),
+                message: failure(&output),
             });
         }
         Ok(())
     }
+}
+
+/// The exit status and the first lines of standard error of a failed command.
+fn failure(output: &std::process::Output) -> String {
+    const LINES: usize = 5;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut lines: Vec<&str> = stderr.trim().lines().take(LINES + 1).collect();
+    if lines.len() > LINES {
+        lines[LINES] = "...";
+    }
+    format!("{}: {}", output.status, lines.join("\n"))
 }
 
 /// A plan: what czfs would do, and the events describing why.

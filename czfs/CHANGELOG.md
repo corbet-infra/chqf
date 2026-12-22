@@ -4,7 +4,9 @@
 
 - `cdrv` now comes from `corbet-infra/chql` with `cevt` from `corbet-infra/chqe`; CloudEvents 1.0 is the default stderr event wire, with `--events-wire legacy` as an opt-in.
 - Live `CommandZfs`/`RealFs` backs `czfs plan converge` (with optional `--state`), and a read-only `czfs layout verify` CLI (via `CommandSfdisk`) checks the partition layout.
-- The ownership reconcile goes on after one error, as `reconcile.sh` did: a walk error and a failed `chown` or `chmod` each cost one `czfs: skipped:` line, the pass ends with `czfs: skipped N error(s)` and exits 0. `Fs::mis_owned` returns a `Walk` (paths and skipped errors), `Action` has a `tolerant` flag and `Plan::run` returns the skipped errors.
+- The ownership reconcile goes on after one error, as `reconcile.sh` did: a walk error and a failed `chown` or `chmod` each cost one `czfs: skipped:` line and the pass ends with `czfs: skipped N error(s)`; it exits 0 only if no `chown` or `chmod` failed or could not be started, and `applied N` counts only those that succeeded.
+- A large tree takes several `chown` calls instead of one too long to start.
+- `zil-sample collect` fails with the reason when `zpool`, `curl`, `dd` or `journalctl` cannot be run or fails. `Fs::mis_owned` returns a `Walk` (paths and skipped errors), `Action` has a `tolerant` flag and `Plan::run` returns the skipped errors.
 - The `nixfs-zfs` static binary is bundled beside `czfs` in the release, at the same version.
 - `contrib/textfiles/o11y-zpool-textfile.sh`, and offline tests for `znapzend-{sync,slot,proof}.sh`.
 

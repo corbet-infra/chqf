@@ -25,6 +25,8 @@ export CARGO_TARGET_DIR="$work/target"
 sysroot=$(rustc --print sysroot)
 host=$(rustc -vV | sed -n 's/^host: //p')
 cargo_home=${CARGO_HOME:-$HOME/.cargo}
+# fetch first: on an empty CARGO_HOME the sources below would not exist yet and their paths would stay in the binary
+cargo fetch --locked
 # Build paths end up in panic messages: map every local prefix to a neutral one, so the binary names no machine.
 remap=(--remap-path-prefix="$work=/src" --remap-path-prefix="$sysroot=/rustc")
 for src in "$cargo_home"/registry/src/*/ "$cargo_home"/git/checkouts/; do

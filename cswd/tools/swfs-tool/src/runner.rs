@@ -24,16 +24,23 @@ pub trait Runner {
     fn ansible_shell(&mut self, host: &str, cmd: &str) -> String;
     /// Run the volume playbook for one box; combined output. `check` adds
     /// `--check`. The exit status is ignored, like the shell's `|| true`.
-    fn playbook(&mut self, target: &str, check: bool) -> String;
+    fn playbook(&mut self, target: &str, check: bool) -> Ran;
     /// Credential files that a group or the world could read, one `BAD ...` line each; empty = fine. The shop re-chmods
     /// account homes from time to time, so the role declares only the secret files and this guards them at every roll.
-    fn secret_modes(&mut self, host: &str) -> String;
+    fn secret_modes(&mut self, host: &str) -> Result<String, String>;
 }
 
 /// Run on the box: the home must have other=0, and no file that holds a credential (`~/.seaweedfs/*`, `~/cold/etc/*`, the TLS key)
 /// may have any group or other bit.
 pub const SECRET_MODES_CMD: &str = "[ $(( $(stat -c %a ~) % 10 )) -eq 0 ] || echo \"BAD home $(stat -c %a ~) (other bits set)\"; \
 find ~/.seaweedfs ~/cold/etc ~/cold/tls/key.pem -type f -perm /077 -printf 'BAD %m %p\\n' 2>/dev/null; true";
+
+/// What a playbook run printed, and why it did not succeed (could not be
+/// started, or ended with a failure status).
+pub struct Ran {
+    pub output: String,
+    pub failure: Option<String>,
+}
 
 /// The real runner: `./run` in `<root>/ansible` with the two auth env vars.
 pub struct RealRunner {
@@ -48,7 +55,7 @@ impl RealRunner {
         format!("export XDG_RUNTIME_DIR=/run/user/$(id -u); {cmd}")
     }
 
-    fn run_run(&self, args: &[&str]) -> String {
+    fn run_run(&self, args: &[&str]) -> Ran {
         let out = Command::new("./run")
             .args(args)
             .current_dir(&self.ansible_dir)
@@ -59,9 +66,20 @@ impl RealRunner {
             Ok(o) => {
                 let mut s = String::from_utf8_lossy(&o.stdout).into_owned();
                 s.push_str(&String::from_utf8_lossy(&o.stderr));
-                s
+                Ran {
+                    output: s,
+                    failure: (!o.status.success())
+                        .then(|| format!("./run {}: {}", args[0], o.status)),
+                }
             }
-            Err(e) => format!("failed to run ./run: {e}"),
+            Err(e) => {
+                let reason = format!("failed to run ./run: {e}");
+                eprintln!("{reason}");
+                Ran {
+                    output: reason.clone(),
+                    failure: Some(reason),
+                }
+            }
         }
     }
 }
@@ -72,10 +90,10 @@ impl Runner for RealRunner {
         let mut args: Vec<&str> = vec!["ansible"];
         args.extend_from_slice(INVENTORY_ARGS);
         args.extend_from_slice(&[host, "-m", "shell", "-a", &arg]);
-        self.run_run(&args)
+        self.run_run(&args).output
     }
 
-    fn playbook(&mut self, target: &str, check: bool) -> String {
+    fn playbook(&mut self, target: &str, check: bool) -> Ran {
         let mut owned: Vec<String> = vec!["ansible-playbook".to_owned()];
         for a in INVENTORY_ARGS {
             owned.push((*a).to_owned());
@@ -92,12 +110,22 @@ impl Runner for RealRunner {
         self.run_run(&refs)
     }
 
-    fn secret_modes(&mut self, host: &str) -> String {
-        self.ansible_shell(host, SECRET_MODES_CMD)
+    fn secret_modes(&mut self, host: &str) -> Result<String, String> {
+        // the command itself ends in `true`: a failure means the box was not looked at
+        let arg = Self::shell_arg(SECRET_MODES_CMD);
+        let mut args: Vec<&str> = vec!["ansible"];
+        args.extend_from_slice(INVENTORY_ARGS);
+        args.extend_from_slice(&[host, "-m", "shell", "-a", &arg]);
+        let ran = self.run_run(&args);
+        if let Some(failure) = ran.failure {
+            return Err(failure);
+        }
+        Ok(ran
+            .output
             .lines()
             .filter(|l| l.trim_start().starts_with("BAD "))
             .collect::<Vec<_>>()
-            .join("\n")
+            .join("\n"))
     }
 }
 
@@ -269,6 +297,8 @@ pub mod fake {
         pub playbook_calls: Vec<(String, bool)>,
         pub secret_outputs: std::collections::VecDeque<String>,
         pub secret_calls: Vec<String>,
+        pub playbook_failure: Option<String>,
+        pub secret_failure: Option<String>,
     }
 
     impl Runner for FakeRunner {
@@ -277,14 +307,20 @@ pub mod fake {
             self.shell_outputs.pop_front().unwrap_or_default()
         }
 
-        fn playbook(&mut self, target: &str, check: bool) -> String {
+        fn playbook(&mut self, target: &str, check: bool) -> Ran {
             self.playbook_calls.push((target.to_owned(), check));
-            self.playbook_outputs.pop_front().unwrap_or_default()
+            Ran {
+                output: self.playbook_outputs.pop_front().unwrap_or_default(),
+                failure: self.playbook_failure.clone(),
+            }
         }
 
-        fn secret_modes(&mut self, host: &str) -> String {
+        fn secret_modes(&mut self, host: &str) -> Result<String, String> {
             self.secret_calls.push(host.to_owned());
-            self.secret_outputs.pop_front().unwrap_or_default()
+            match &self.secret_failure {
+                Some(failure) => Err(failure.clone()),
+                None => Ok(self.secret_outputs.pop_front().unwrap_or_default()),
+            }
         }
     }
 

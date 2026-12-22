@@ -85,14 +85,18 @@ Behaviour:
 - Without `--apply`, the trailing summary is
   `czfs: N action(s) planned; nothing runs without --apply`.
 - With `--apply`, the actions run in order through `CommandRunner` and the
-  summary is `czfs: applied N action(s)`.
+  summary is `czfs: applied N action(s)`, counting only those that ran and
+  succeeded.
 - An error is printed as `czfs: <error>` and the process exits non-zero;
-  success exits zero. A tolerated ownership error (see "Differences from
-  `reconcile.sh`") is not such an error: it exits zero.
+  success exits zero. A failed or unstartable `chown` or `chmod` lets the other
+  actions run and then exits non-zero.
 - `plan reset` fails with an unknown-instance error when the state file has no
   binding for that instance.
 
 ZIL sampling (`zil-sample`):
+
+- `collect` exits `1` with the reason when `zpool`, `curl`, `dd` or
+  `journalctl` cannot be started or fails; no sample is printed.
 
 - `collect` reads `<kstat-root>/<pool>/objset-*` before and after the
   interval, starts `zpool iostat -l -H -p <pool> <secs> 2`, reads the WAL
@@ -259,14 +263,16 @@ Differences from `reconcile.sh` (the ownership half):
     entries, roots and leaves;
   - a failed `chown -h` (for example on a path that vanished after the walk;
     `chown` itself still changes every other path in that one call) and a
-    failed `chmod`. The plan goes on with the remaining actions.
+    failed `chmod`. The plan goes on with the remaining actions. A large tree
+    takes several `chown` calls, each short enough to start.
 - Each tolerated error is printed as `czfs: skipped: <error>` (a walk error
   while the plan is made, a `chown` or `chmod` error while it runs). A pass
   of `plan converge` ends with one more line, `czfs: skipped N error(s)`,
   where N counts those lines; it is `0` when nothing was skipped. The old
   script was silent about walk errors; this line is new.
-- Exit status: a pass that tolerated errors still exits `0`, as the old script
-  did (its last line is `LOG "done"`). The configuration checks keep their
+- Exit status: a pass that only could not read some paths still exits `0`. A
+  pass in which a `chown` or `chmod` failed or could not be started exits `1`
+  (the old script exited `0`). The configuration checks keep their
   codes: `1` for a declaration or state file that is missing, unreadable or
   invalid, `2` for a usage error (the old script's `2` was an unknown
   argument). Everything else is unchanged: a failing `zfs set` (the shape

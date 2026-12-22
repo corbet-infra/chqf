@@ -50,6 +50,34 @@ pub struct OwnershipChange {
     pub paths: usize,
 }
 
+/// The most bytes of paths one `chown` call is given. A call whose arguments
+/// do not fit the kernel's limit (about 2 MiB with the environment) never
+/// starts, so a large tree takes several calls.
+pub const CHOWN_PATH_BYTES: usize = 128 * 1024;
+
+/// One `chown -h` per group of paths that fits [`CHOWN_PATH_BYTES`].
+fn chown_actions(wanted: &str, paths: &[PathBuf]) -> Vec<Action> {
+    let prefix = || vec!["chown".to_owned(), "-h".to_owned(), wanted.to_owned()];
+    let mut actions = Vec::new();
+    let mut argv = prefix();
+    let mut bytes = 0;
+    for path in paths {
+        let path = path.display().to_string();
+        // the NUL and the pointer each argument costs beside its own bytes
+        let cost = path.len() + 9;
+        if bytes + cost > CHOWN_PATH_BYTES && bytes > 0 {
+            actions.push(Action::tolerant(std::mem::replace(&mut argv, prefix())));
+            bytes = 0;
+        }
+        bytes += cost;
+        argv.push(path);
+    }
+    if bytes > 0 {
+        actions.push(Action::tolerant(argv));
+    }
+    actions
+}
+
 /// Which declaration a path came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -200,13 +228,9 @@ fn reconcile_one(
         report.skipped.extend(walk.skipped);
         let paths = walk.paths;
         if !paths.is_empty() {
-            let mut argv = vec!["chown".to_owned(), "-h".to_owned(), wanted.clone()];
-            argv.extend(
-                paths
-                    .iter()
-                    .map(|candidate| candidate.display().to_string()),
-            );
-            plan.push(Action::tolerant(argv));
+            for action in chown_actions(&wanted, &paths) {
+                plan.push(action);
+            }
             report.changes.push(OwnershipChange {
                 path: path.to_path_buf(),
                 field: "owner",

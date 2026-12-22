@@ -50,6 +50,8 @@ enum Cmd {
     /// Every identity declared in swfs.yml must be in s3.json on every filer (read-only; exit 1 names the gaps).
     VerifyIdentities,
     /// Reconcile VersityGW users and bucket owners from a JSON list (replaces cvgw-reconcile).
+    ///
+    /// Exits 1 if an entry failed: a Kubernetes postStart hook must call it with `|| true`, since a failing hook kills the pod.
     ReconcileS3 {
         /// Path to JSON array: [{"bucket": ..., "access_env": ..., "secret_env": ...}].
         buckets: PathBuf,

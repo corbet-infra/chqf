@@ -493,27 +493,52 @@ fn read_kstats(kstat_root: &Path, pool: &str) -> Vec<KstatRow> {
         .collect()
 }
 
-fn read_metrics(url: &str) -> BTreeMap<String, f64> {
-    let Ok(output) = Command::new("curl")
-        .args(["-s", "-m", "5", url])
+/// The standard output of a program the sample needs; one that cannot be
+/// started or fails ends the sample with the reason, never with a zero.
+fn needed(command: &mut Command) -> Result<std::process::Output> {
+    let label = format!("{command:?}");
+    let output = command
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .output()
-    else {
-        return BTreeMap::new();
-    };
-    parse_metrics(&String::from_utf8_lossy(&output.stdout))
+        .map_err(|error| Error::Command {
+            command: label.clone(),
+            message: format!("could not be started: {error}"),
+        })?;
+    checked(label, output)
 }
 
-fn spawn_iostat(pool: &str, seconds: u64) -> Option<Child> {
+fn checked(command: String, output: std::process::Output) -> Result<std::process::Output> {
+    if output.status.success() {
+        return Ok(output);
+    }
+    Err(Error::Command {
+        command,
+        message: format!(
+            "{}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ),
+    })
+}
+
+fn read_metrics(url: &str) -> Result<BTreeMap<String, f64>> {
+    let output = needed(Command::new("curl").args(["-sS", "-m", "5", url]))?;
+    Ok(parse_metrics(&String::from_utf8_lossy(&output.stdout)))
+}
+
+fn spawn_iostat(pool: &str, seconds: u64) -> Result<Child> {
     Command::new("zpool")
         .args(["iostat", "-l", "-H", "-p", pool])
         .arg(seconds.to_string())
         .arg("2")
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
-        .ok()
+        .map_err(|error| Error::Command {
+            command: "zpool iostat".to_owned(),
+            message: format!("could not be started: {error}"),
+        })
 }
 
 fn last_line(output: &std::process::Output) -> String {
@@ -563,40 +588,72 @@ fn create_probe_subdir(parent: &Path) -> Result<PathBuf> {
     )))
 }
 
-fn probe_dsync(probe_dir: &Path) -> Vec<u64> {
+fn probe_dsync(probe_dir: &Path) -> Result<Vec<u64>> {
     let probe_file = probe_dir.join("p");
     let mut timings = Vec::with_capacity(3);
     for _ in 0..3 {
         let start = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
-        let _ = Command::new("dd")
-            .arg("if=/dev/zero")
-            .arg(format!("of={}", probe_file.display()))
-            .args(["bs=4k", "count=200", "oflag=dsync"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        needed(
+            Command::new("dd")
+                .arg("if=/dev/zero")
+                .arg(format!("of={}", probe_file.display()))
+                .args(["bs=4k", "count=200", "oflag=dsync"]),
+        )?;
         let end = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
         let micros = end.saturating_sub(start) / 200 / 1000;
         timings.push(u64::try_from(micros).unwrap_or(u64::MAX));
     }
-    timings
+    Ok(timings)
 }
 
-fn journal_count(unit: &str, since: &str, matcher: &str) -> u64 {
-    let Ok(output) = Command::new("journalctl")
-        .args(["-u", unit, "--since", since, "--no-pager"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-    else {
-        return 0;
-    };
+fn journal_count(unit: &str, since: &str, matcher: &str) -> Result<u64> {
+    let output =
+        needed(Command::new("journalctl").args(["-u", unit, "--since", since, "--no-pager"]))?;
     let text = String::from_utf8_lossy(&output.stdout);
-    u64::try_from(text.lines().filter(|line| line.contains(matcher)).count()).unwrap_or(u64::MAX)
+    Ok(
+        u64::try_from(text.lines().filter(|line| line.contains(matcher)).count())
+            .unwrap_or(u64::MAX),
+    )
+}
+
+fn sample(options: &CollectOptions, probe_dir: &Path) -> Result<Collected> {
+    let io_child = spawn_iostat(&options.pool, options.seconds)?;
+    let before = read_kstats(&options.kstat_root, &options.pool);
+    let metrics_before = read_metrics(&options.metrics_url)?;
+    std::thread::sleep(Duration::from_secs(options.seconds));
+    let after = read_kstats(&options.kstat_root, &options.pool);
+    let metrics_after = read_metrics(&options.metrics_url)?;
+    let io = io_child
+        .wait_with_output()
+        .map_err(|error| Error::Command {
+            command: "zpool iostat".to_owned(),
+            message: error.to_string(),
+        })?;
+    let io_last_line = last_line(&checked("zpool iostat".to_owned(), io)?);
+    let probes = probe_dsync(probe_dir)?;
+    let journal_last_hour = journal_count(&options.journal_unit, "-1h", &options.journal_match)?;
+    let journal_last_day = journal_count(&options.journal_unit, "-24h", &options.journal_match)?;
+    Ok(Collected {
+        seconds: options.seconds,
+        pool: options.pool.clone(),
+        groups: options.groups.clone(),
+        metrics_service: options.metrics_service.clone(),
+        metrics_url: options.metrics_url.clone(),
+        journal_unit: options.journal_unit.clone(),
+        journal_match: options.journal_match.clone(),
+        before,
+        after,
+        metrics_before,
+        metrics_after,
+        io_last_line,
+        probes,
+        journal_last_hour,
+        journal_last_day,
+    })
 }
 
 /// Collect one sample on this host and return the JSON document's data.
@@ -619,39 +676,11 @@ pub fn collect(options: &CollectOptions) -> Result<Collected> {
             std::process::exit(128 + signal);
         }
     });
-    let io_child = spawn_iostat(&options.pool, options.seconds);
-    let before = read_kstats(&options.kstat_root, &options.pool);
-    let metrics_before = read_metrics(&options.metrics_url);
-    std::thread::sleep(Duration::from_secs(options.seconds));
-    let after = read_kstats(&options.kstat_root, &options.pool);
-    let metrics_after = read_metrics(&options.metrics_url);
-    let io_last_line = match io_child {
-        Some(child) => child
-            .wait_with_output()
-            .map(|output| last_line(&output))
-            .unwrap_or_default(),
-        None => String::new(),
-    };
-    let probes = probe_dsync(&probe_dir);
-    let journal_last_hour = journal_count(&options.journal_unit, "-1h", &options.journal_match);
-    let journal_last_day = journal_count(&options.journal_unit, "-24h", &options.journal_match);
-    let collected = Collected {
-        seconds: options.seconds,
-        pool: options.pool.clone(),
-        groups: options.groups.clone(),
-        metrics_service: options.metrics_service.clone(),
-        metrics_url: options.metrics_url.clone(),
-        journal_unit: options.journal_unit.clone(),
-        journal_match: options.journal_match.clone(),
-        before,
-        after,
-        metrics_before,
-        metrics_after,
-        io_last_line,
-        probes,
-        journal_last_hour,
-        journal_last_day,
-    };
+    // the probe directory goes away whether or not the sample succeeds
+    let sampled = sample(options, &probe_dir);
+    let collected = sampled.inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(&probe_dir);
+    })?;
     let _ = std::fs::remove_dir_all(&probe_dir);
     signal_handle.close();
     let _ = signal_thread.join();

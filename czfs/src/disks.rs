@@ -335,7 +335,9 @@ impl cdrv::DiskReset for DiskResetter<'_> {
             first_seq,
         );
         let plan = plan_reset(disk, CLEAN, self.zfs, self.fs, &mut log, self.at).map_err(boxed)?;
-        plan.run(self.runner).map_err(boxed)?;
+        if let Some(failed) = plan.run(self.runner).map_err(boxed)?.into_iter().next() {
+            return Err(boxed(Error::Refused(failed)));
+        }
         self.events.borrow_mut().extend(plan.events);
         Ok(())
     }

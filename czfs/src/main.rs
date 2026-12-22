@@ -528,8 +528,10 @@ fn print_events(events: &[cdrv::Event], wire: EventsWire) -> Result<()> {
 ///
 /// `planning_skips` is `Some` for a convergence pass: the errors planning
 /// tolerated (as `reconcile.sh` did). Each is one `czfs: skipped:` line, each
-/// tolerated `chown` or `chmod` failure adds one, and the pass ends with one
-/// `czfs: skipped N error(s)` line. Tolerated errors leave the exit status 0.
+/// failed `chown` or `chmod` adds one, and the pass ends with one
+/// `czfs: skipped N error(s)` line. An action that could not be started or that
+/// failed is not counted as applied and makes the run fail, after the other
+/// actions have run. A path planning could not read leaves the exit status 0.
 fn print_plan(
     plan: &Plan,
     apply: bool,
@@ -545,12 +547,14 @@ fn print_plan(
         eprintln!("czfs: skipped: {line}");
         skipped += 1;
     }
+    let mut failed = 0_usize;
     if apply {
         for line in plan.run(&CommandRunner)? {
             eprintln!("czfs: skipped: {line}");
             skipped += 1;
+            failed += 1;
         }
-        eprintln!("czfs: applied {} action(s)", plan.actions.len());
+        eprintln!("czfs: applied {} action(s)", plan.actions.len() - failed);
     } else {
         eprintln!(
             "czfs: {} action(s) planned; nothing runs without --apply",
@@ -559,6 +563,12 @@ fn print_plan(
     }
     if planning_skips.is_some() {
         eprintln!("czfs: skipped {skipped} error(s)");
+    }
+    if failed > 0 {
+        return Err(Error::Refused(format!(
+            "{failed} of {} action(s) failed and were not applied",
+            plan.actions.len()
+        )));
     }
     Ok(())
 }

@@ -149,6 +149,7 @@ fn run_status(program: &str, args: &[String]) -> Option<i32> {
     Command::new(program)
         .args(args)
         .status()
+        .inspect_err(|e| eprintln!("cannot run {program}: {e}"))
         .ok()
         .map(|s| s.code().unwrap_or(1))
 }
@@ -281,6 +282,9 @@ fn run_roll_run<P: PidProbe>(
         ],
     );
     if fetch_rc != Some(0) {
+        err(&format!(
+            "roll of {sha} done, but git fetch failed (rc={fetch_rc:?}): a newer commit was not looked for"
+        ));
         return fetch_rc.unwrap_or(1);
     }
     let workflow = match git_output(

@@ -125,9 +125,18 @@ pub fn run_roll<R: Runner, C: Clock>(
     let mut saw_recap = false;
     for target in targets {
         out(&format!("== {target} {}", now()));
-        let raw = runner.playbook(target, check);
+        let ran = runner.playbook(target, check);
+        let raw = ran.output;
         print_playbook_lines(&raw, out);
-        let exposed = runner.secret_modes(target);
+        let exposed = match runner.secret_modes(target) {
+            Ok(exposed) => exposed,
+            Err(failure) => {
+                err(&format!(
+                    "STOP: the credential file modes of {target} could not be checked: {failure}"
+                ));
+                return 1;
+            }
+        };
         if !exposed.is_empty() {
             for l in exposed.lines() {
                 err(&format!("{target}: {l}"));
@@ -136,6 +145,17 @@ pub fn run_roll<R: Runner, C: Clock>(
                 "STOP: a credential file or the home of {target} is readable beyond its account"
             ));
             return 1;
+        }
+        if let Some(failure) = &ran.failure {
+            err(&format!("{target}: {failure}"));
+            if check {
+                worst_failed = worst_failed.max(1);
+            } else {
+                err(&format!(
+                    "STOP: the play on {target} did not succeed; the following boxes are not touched"
+                ));
+                return 1;
+            }
         }
         if !check {
             // A real roll stops at the first box whose play did not end clean (2026-11-04: all seven plays failed and the run still ended "roll done", exit 0).
@@ -294,6 +314,31 @@ mod tests {
                 .any(|l| l.starts_with("STOP: a credential file"))
         );
         assert!(f.errs.iter().any(|l| l.contains("s3.json")));
+    }
+
+    #[test]
+    fn a_play_that_did_not_succeed_stops_the_roll_although_its_recap_is_clean() {
+        for check in [false, true] {
+            let mut f = Fixture::new();
+            f.runner.shell_outputs = [HEALTHY, HEALTHY, HEALTHY].map(str::to_owned).into();
+            f.runner.playbook_outputs = vec![playbook_ok(0), playbook_ok(0)].into();
+            f.runner.playbook_failure = Some("failed to run ./run: gone".to_owned());
+            let rc = f.run(&["box-0".to_owned(), "box-1".to_owned()], check);
+            assert_eq!(rc, 1, "check={check}");
+            assert!(!f.outs.iter().any(|l| l == "roll done"), "{:?}", f.outs);
+            assert_eq!(f.runner.playbook_calls.len(), if check { 2 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn modes_that_could_not_be_checked_stop_the_roll() {
+        let mut f = Fixture::new();
+        f.runner.shell_outputs = [HEALTHY, HEALTHY].map(str::to_owned).into();
+        f.runner.playbook_outputs = [playbook_ok(0), playbook_ok(0)].into();
+        f.runner.secret_failure = Some("./run ansible: exit status: 4".to_owned());
+        let rc = f.run(&["box-0".to_owned(), "box-1".to_owned()], false);
+        assert_eq!(rc, 1);
+        assert_eq!(f.runner.playbook_calls.len(), 1, "box-1 is not touched");
     }
 
     #[test]

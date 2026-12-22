@@ -83,9 +83,9 @@ fn stderr_lines(output: &Output) -> Vec<String> {
         .collect()
 }
 
-/// The archive vanished after the walk: its chown fails, the rest of the plan runs, and the pass ends 0.
+/// The archive vanished after the walk: its chown fails, the rest of the plan runs, and the pass ends 1: a failed action was not applied.
 #[test]
-fn a_vanished_path_costs_one_line_a_summary_and_exit_zero() {
+fn a_vanished_path_costs_one_line_and_a_failed_exit() {
     let (output, calls) = converge_apply(
         "vanished",
         &[
@@ -99,7 +99,7 @@ fn a_vanished_path_costs_one_line_a_summary_and_exit_zero() {
     );
     let lines = stderr_lines(&output);
 
-    assert_eq!(output.status.code(), Some(0), "{lines:?}");
+    assert_eq!(output.status.code(), Some(1), "{lines:?}");
     let skipped: Vec<&String> = lines
         .iter()
         .filter(|line| line.starts_with("czfs: skipped: "))
@@ -113,13 +113,19 @@ fn a_vanished_path_costs_one_line_a_summary_and_exit_zero() {
         skipped[0].contains("No such file or directory"),
         "{skipped:?}"
     );
-    assert_eq!(
-        lines.last().map(String::as_str),
-        Some("czfs: skipped 1 error(s)"),
-        "the pass ends with the count: {lines:?}"
+    assert!(
+        lines.contains(&"czfs: skipped 1 error(s)".to_owned()),
+        "{lines:?}"
+    );
+    let applied = format!("czfs: applied {} action(s)", calls.len() - 1);
+    assert!(
+        lines.contains(&applied),
+        "the failed chown is not counted: {lines:?}"
     );
     assert!(
-        lines.iter().any(|line| line.starts_with("czfs: applied ")),
+        lines
+            .last()
+            .is_some_and(|line| line.contains("1 of ") && line.contains("were not applied")),
         "{lines:?}"
     );
     // the actions after the failed chown still ran, the other root's included
@@ -214,6 +220,79 @@ fn stdout_text(output: &Output) -> String {
 
 fn stderr_text(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// A program the system cannot start is a failed action, named with the reason.
+#[test]
+fn a_command_that_cannot_start_is_not_applied() {
+    let (output, calls) = converge_apply(
+        "cannot-start",
+        &[
+            ("chmod", "exit 0"),
+            ("zfs", "exit 0"),
+            ("chown", "exit 126"),
+        ],
+    );
+    let lines = stderr_lines(&output);
+    assert_eq!(output.status.code(), Some(1), "{lines:?}");
+    let chowns = calls
+        .iter()
+        .filter(|call| call.starts_with("chown"))
+        .count();
+    assert!(chowns > 0, "{calls:?}");
+    assert!(
+        lines.contains(&format!("czfs: applied {} action(s)", calls.len() - chowns)),
+        "{lines:?}"
+    );
+
+    let missing = czfs::plan::CommandRunner;
+    let action = czfs::plan::Action::tolerant(["/nonexistent/chown", "-h", "1:1", "/tank"]);
+    let error = czfs::plan::Runner::run(&missing, &action).expect_err("it cannot start");
+    assert!(
+        error.to_string().contains("could not be started"),
+        "{error}"
+    );
+}
+
+/// A sample whose programs cannot run ends with the reason, never with zeros.
+#[test]
+fn a_zil_sample_without_its_programs_fails_with_the_reason() {
+    let dir = std::env::temp_dir().join(format!("czfs-cli-zil-{}", std::process::id()));
+    let empty = dir.join("bin");
+    let probe = dir.join("probe");
+    std::fs::create_dir_all(&empty).expect("empty PATH dir");
+    std::fs::create_dir_all(&probe).expect("probe dir");
+    let output = Command::new(env!("CARGO_BIN_EXE_czfs"))
+        .args([
+            "zil-sample",
+            "collect",
+            "--seconds",
+            "1",
+            "--pool",
+            "tank",
+            "--probe-dir",
+        ])
+        .arg(&probe)
+        .args([
+            "--metrics-url",
+            "http://127.0.0.1:1/metrics",
+            "--metrics-service",
+            "s",
+        ])
+        .args(["--journal-unit", "u", "--journal-match", "m"])
+        .env("PATH", &empty)
+        .output()
+        .expect("czfs runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(output.stdout.is_empty(), "no sample is printed");
+    assert!(stderr.contains("could not be started"), "{stderr}");
+    assert_eq!(
+        std::fs::read_dir(&probe).expect("probe dir").count(),
+        0,
+        "the probe directory is gone"
+    );
+    std::fs::remove_dir_all(&dir).expect("cleanup");
 }
 
 /// Live `plan converge` without `--state`: a stub `zfs` on PATH plus a real
