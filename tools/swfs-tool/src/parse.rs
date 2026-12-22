@@ -252,11 +252,11 @@ name = "cld"
 
 [box.box-0]
 ipv4 = "192.0.2.85"
-s3_port = 2965
+s3_port = 9000
 
 [box.box-3]
 ipv4 = "198.51.100.75"
-s3_port = 29704
+s3_port = 9001
 "#;
 
     #[test]
@@ -267,10 +267,10 @@ s3_port = 29704
             boxes["box-0"],
             BoxInfo {
                 ipv4: "192.0.2.85".to_owned(),
-                s3_port: 2965,
+                s3_port: 9000,
             }
         );
-        assert_eq!(boxes["box-3"].s3_port, 29704);
+        assert_eq!(boxes["box-3"].s3_port, 9001);
     }
 
     #[test]
