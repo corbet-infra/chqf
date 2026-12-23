@@ -14,7 +14,9 @@ set -euo pipefail
 target=x86_64-unknown-linux-musl
 root=$(git rev-parse --show-toplevel)
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+# Go unpacks a toolchain it fetched itself (GOPATH below) read-only, also under -modcacherw; without the chmod the cleanup fails
+# and its status becomes the script's, after every file was built.
+trap 'chmod -R u+w "$work"; rm -rf "$work"' EXIT
 # The letter holds several packages: archive only cswd/, so that every path below stays the one of the package root.
 git -C "$root" archive HEAD:cswd | tar -x -C "$work"
 cd "$work/tools/swfs-tool"
