@@ -31,8 +31,24 @@ for src in "$cargo_home"/registry/src/*/ "$cargo_home"/git/checkouts/; do
   [ -d "$src" ] && remap+=(--remap-path-prefix="${src%/}=/cargo")
 done
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER="$sysroot/lib/rustlib/$host/bin/rust-lld"
-export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C linker-flavor=ld.lld -C target-feature=+crt-static -C strip=symbols ${remap[*]}"
 export CC_x86_64_unknown_linux_musl="${CC_x86_64_unknown_linux_musl:-cc}"
+# aws-lc (in the lock file since cswd's S3 client came in) defines _GNU_SOURCE, and then the host's glibc headers (2.38 and
+# newer) send strtol and sscanf to the C23 variants `__isoc23_*`, which musl does not have. A small object beside the link
+# supplies exactly those names on top of musl's own functions.
+cat > "$work/isoc23.c" <<'SHIM'
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+long __isoc23_strtol(const char *s, char **e, int b) { return strtol(s, e, b); }
+unsigned long __isoc23_strtoul(const char *s, char **e, int b) { return strtoul(s, e, b); }
+long long __isoc23_strtoll(const char *s, char **e, int b) { return strtoll(s, e, b); }
+unsigned long long __isoc23_strtoull(const char *s, char **e, int b) { return strtoull(s, e, b); }
+int __isoc23_sscanf(const char *s, const char *f, ...) { va_list a; va_start(a, f); int r = vsscanf(s, f, a); va_end(a); return r; }
+SHIM
+# Compiled before the C23 standard, so that the shim's own calls are not redirected to the names it defines.
+"$CC_x86_64_unknown_linux_musl" -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-stack-protector -std=gnu17 \
+  -ffile-prefix-map="$work"=/src -O2 -c "$work/isoc23.c" -o "$work/isoc23.o"
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C linker-flavor=ld.lld -C target-feature=+crt-static -C strip=symbols ${remap[*]} -C link-arg=$work/isoc23.o"
 export CFLAGS_x86_64_unknown_linux_musl="-ffile-prefix-map=$work=/src -ffile-prefix-map=${cargo_home}=/cargo"
 cargo build --locked --release --target "$target"
 
