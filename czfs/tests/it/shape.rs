@@ -256,3 +256,51 @@ fn a_declared_quota_is_set_once_and_a_wrong_one_is_changed() {
         );
     }
 }
+
+/// The plan of one dataset against a recorded `zfs get -j -p` answer of OpenZFS 2.4.5 (the pool's name is an example): no quota, refquota
+/// or reservation set, `recordsize` 1048576.
+fn planned_against_recording(properties: &[(&str, &str)]) -> Vec<String> {
+    let wanted: std::collections::BTreeMap<_, _> = properties.iter().copied().collect();
+    let decl: czfs::Declaration = serde_json::from_value(serde_json::json!({
+        "classes": { "c": { "properties": wanted } },
+        "datasets": { "tank": { "class": "c" } },
+    }))
+    .expect("declaration");
+    let state = czfs::fixture::FixtureState {
+        datasets: czfs::zfs::ZfsJson::parse(
+            include_str!("../../fixtures/zfs-get-openzfs.json"),
+            "zfs get -j",
+        )
+        .expect("the recording parses"),
+        ..Default::default()
+    };
+    let (plan, _) = czfs::shape::converge(
+        &decl,
+        &FixtureZfs::new(&state),
+        &mut common::log(),
+        common::at(),
+    )
+    .expect("shape");
+    plan.actions.iter().map(czfs::Action::render).collect()
+}
+
+#[test]
+fn a_declared_none_against_the_recording_is_an_empty_plan() {
+    let actions = planned_against_recording(&[
+        ("quota", "none"),
+        ("refquota", "none"),
+        ("reservation", "none"),
+        ("compression", "zstd"),
+        ("recordsize", "1M"),
+    ]);
+    assert!(actions.is_empty(), "{actions:?}");
+}
+
+#[test]
+fn a_real_quota_is_a_difference_in_both_directions() {
+    // declared, not there
+    assert_eq!(planned_against_recording(&[("quota", "10G")]).len(), 1);
+    // there, declared none
+    let actions = planned("quota", "none", "10737418240", "LOCAL");
+    assert_eq!(actions.len(), 1, "{actions:?}");
+}
