@@ -56,6 +56,26 @@ due() {
 
 slotrun=${stamp%/*}/slot-run
 
+# znapzend exits 0 when it is stopped and when a plan of its round failed, so its unit reads "success" (2026-12-24: stopped while it still
+# refreshed its plans, recorded as completed). The activation's own journal lines tell. A round is complete when it logged no TERM and no
+# error that names a plan, and every plan it took up ("found a valid backup plan for P...") logged "done with backupset P in N seconds".
+# The wordings of a good round are those of the journal of 2026-12-23; no warning of znapzend was in the journal then, so the error wordings
+# are those of znapzend 0.23.2's ZnapZend.pm. A journal that cannot be read records nothing (the next elapse runs again). Outside systemd
+# (no INVOCATION_ID) there is no journal to ask. Prints why, and succeeds, when the round is not complete.
+incomplete() {
+  local log plans plan errors='send/receive for .* failed: |taking snapshot on .* failed: | send task\(s\) |skipping snapshot on .* due to pre snapshot command failure|previous send/receive process on .* still running'
+  [ -n "${INVOCATION_ID:-}" ] || return 1
+  log=$(journalctl --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$INVOCATION_ID") || { echo "its journal cannot be read"; return 0; }
+  [[ $log != *"terminating znapzend (PID="* ]] || { echo "it was stopped"; return 0; }
+  ! grep -m1 -E "$errors" <<<"$log" || return 0
+  plans=$(sed -n 's/^found a valid backup plan for \(.*\)\.\.\.$/\1/p' <<<"$log")
+  [ -n "$plans" ] || { echo "it took up no plan"; return 0; }
+  while IFS= read -r plan; do
+    [[ $log == *"done with backupset $plan in "* ]] || { echo "the plan $plan did not finish"; return 0; }
+  done <<<"$plans"
+  return 1
+}
+
 case $cmd in
   check)
     [ -n "${TRIGGER_UNIT:-}" ] || exit 0
@@ -92,7 +112,12 @@ case $cmd in
     ;;
   done)
     if [ "${SERVICE_RESULT:-}" = success ] && [ "${EXIT_STATUS:-}" = 0 ]; then
-      if touch "$stamp"; then echo "znapzend slot: run completed"; else echo "<4>znapzend slot: the run completed but $stamp could not be written" >&2; fi
+      if why=$(incomplete); then
+        # no follower either: OnSuccess= fires for this activation too
+        rm -f "$slotrun"
+        echo "<4>znapzend slot: run NOT completed, the slot stays due: $why"
+      elif touch "$stamp"; then echo "znapzend slot: run completed"
+      else echo "<4>znapzend slot: the run completed but $stamp could not be written" >&2; fi
     fi
     exit 0
     ;;

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `znapzend-slot.sh done` no longer records a run that was stopped, left a plan unfinished or logged an error of a plan; the slot stays due and no follower starts.
 - `czfs hide <TYPES>` takes over the job of the `gvfs-hide-mounts` program.
 - `--events-out FILE` (or `CZFS_EVENTS_OUT`) records the events in a file whose numbers go on across runs, and prints each recorded line on standard error. A lock on the file is waited for at most 5 seconds; an empty `CZFS_EVENTS_OUT` names no file.
 - Without an events file no event lines are printed, and a plan without `--apply` has no events. Missing datasets and absent paths are told in the ordinary log.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The behaviour of znapzend-slot.sh (no stubs needed for check/done; a stub `systemctl` serves `ran`).
 # Cases: a manual start always runs and records nothing; a timer start writes its invocation into slot-run;
-# `done` records only a successful end; a completed run inside the current slot skips, an older stamp runs;
+# `done` records only a successful end that was not stopped; a completed run inside the current slot skips, an older stamp runs;
 # `ran` accepts only the slot round's own successful activation; an unknown subcommand exits 255.
 #   usage: znapzend-slot.test.sh [SCRIPT]       (default: the script next to this file)
 set -euo pipefail
@@ -11,6 +11,7 @@ script=${1:-$here/znapzend-slot.sh}
 root=$(mktemp -d)
 rmtree() { [ ! -e "$1" ] || find "$1" -delete; }
 trap 'rmtree "$root"' EXIT
+unset INVOCATION_ID # the caller may itself run under systemd
 bin=$root/bin
 mkdir -p "$bin"
 
@@ -95,6 +96,71 @@ setprop Result failed
 env PATH="$bin:$PATH" STATE="$STATE" bash "$script" ran "$stamp" > "$root/out-5d" 2>&1 && rc=0 || rc=$?
 [ "$rc" = 1 ] || fail "case 5: a failed Result must exit 1"
 ok 5 "ran exits 0 only for the matching successful activation; mismatch, bad status or result exit 1"
+
+# ── case 7: a stopped run exits 0 like a finished one: only its own lines tell ─────────────────────────────
+printf '#!%s\n' "$BASH" > "$bin/journalctl"
+cat >> "$bin/journalctl" <<'EOF'
+[ -e "$STATE/journal" ] || exit 1
+[ "${*: -1}" = _SYSTEMD_INVOCATION_ID=inv-7 ] && cat "$STATE/journal"
+EOF
+chmod +x "$bin/journalctl"
+ended() { env PATH="$bin:$PATH" STATE="$STATE" INVOCATION_ID=inv-7 SERVICE_RESULT=success EXIT_STATUS=0 bash "$script" done "$stamp" > "$root/out-7" 2>&1; }
+refused() { # refused <case> <journal>
+  rmtree "$stamp"; printf '%s\n' inv-7 > "$slotrun"; printf '%s\n' "$2" > "$STATE/journal"
+  ended || fail "case 7: done must never fail"
+  [ ! -e "$stamp" ] && [ ! -e "$slotrun" ] || { cat "$root/out-7" >&2; fail "case 7: recorded as completed: $1"; }
+}
+head='refreshing backup plans ...'
+found='found a valid backup plan for tank/a...
+found a valid backup plan for tank/a/b...
+starting work on backupSet tank/a'
+done_a='done with backupset tank/a in 2 seconds'
+done_b='done with backupset tank/a/b in 3 seconds'
+term='terminating znapzend (PID=7) ...
+znapzend (PID=7) terminated.'
+refused "stopped while refreshing" "$head
+$term"
+refused "stopped after some plans" "$head
+$found
+$done_a
+$term"
+refused "stopped after the last plan" "$head
+$found
+$done_a
+$done_b
+$term"
+refused "ended early: one of the plans has no done line" "$head
+$found
+$done_a"
+refused "the other one has none (tank/a is a prefix of tank/a/b)" "$head
+$found
+$done_b"
+refused "a failed send, though the plan says done" "$head
+$found
+ERROR: suspending cleanup source dataset tank/a because 1 send task(s) failed:
+$done_a
+$done_b"
+refused "a skipped snapshot" "$head
+$found
+skipping snapshot on tank/a due to pre snapshot command failure
+$done_a
+$done_b"
+refused "a failed snapshot worker" "$head
+$found
+taking snapshot on tank/a failed: x
+$done_a
+$done_b"
+rmtree "$STATE/journal"; rmtree "$stamp"; ended || fail "case 7: done must never fail"
+[ ! -e "$stamp" ] || fail "case 7: an unreadable journal must record nothing"
+# killed: systemd says so itself
+printf '%s\n' "$head" "$found" "$done_a" > "$STATE/journal"
+env PATH="$bin:$PATH" STATE="$STATE" INVOCATION_ID=inv-7 SERVICE_RESULT=signal EXIT_STATUS=KILL bash "$script" done "$stamp" >/dev/null 2>&1 || fail "case 7: done must never fail"
+[ ! -e "$stamp" ] || fail "case 7: a killed run is recorded"
+# complete: a failed zfs call on a child that does not exist yet is an ordinary line
+printf '%s\n' inv-7 > "$slotrun"
+printf '%s\n' "$head" "$found" "cannot open 'tank/mirror/c': dataset does not exist" "$done_b" "$done_a" > "$STATE/journal"
+ended && [ -e "$stamp" ] && [ -e "$slotrun" ] || { cat "$root/out-7" >&2; fail "case 7: a finished run is recorded"; }
+ok 7 "a stopped, killed, early-ended or failed run and an unreadable journal record nothing; a complete one is recorded"
 
 # ── case 6: an unknown subcommand exits 255 ───────────────────────────────────────────────────────────────
 bash "$script" bogus "$stamp" > "$root/out-6" 2>&1 && rc=0 || rc=$?
