@@ -16,7 +16,7 @@ repository = "https://git.corbet.ch/corbet-infra/chqf"
 # Test-only (the binary above stays dependency-free): validates
 # zfs-policy.json against schemas/dataset-policy.schema.json.
 [dev-dependencies]
-jsonschema = "0.30"
+jsonschema = "0.67"
 serde_json = "1"
 
 [profile.release]

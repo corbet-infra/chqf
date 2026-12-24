@@ -16,7 +16,7 @@ signal-hook = "0.4"
 thiserror = "2"
 
 [dev-dependencies]
-jsonschema = "0.30"
+jsonschema = "0.67"
 
 [lints.rust]
 unsafe_code = "forbid"
