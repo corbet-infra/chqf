@@ -28,9 +28,12 @@
 #   4. The destination is the DECLARED one. This unit runs BEFORE znapzend's pre-start, and that pre-start is what writes a changed plan into
 #      the source's org.znapzend:* properties. Reading the destination off the properties alone, the first run after a switch that moved a
 #      mirror (a rename of the backup tree) would find the OLD path missing and seed a full copy there,
-#      next to the renamed mirror. With ZB_MANIFEST the destination of every declared plan comes from its zetup file (dst_blackhole=); a
-#      stored plan that is no longer declared (the pre-start removes it) and a declared plan without a destination (snapshots only) are skipped.
-#      Without ZB_MANIFEST the stored property is used, as before.
+#      next to the renamed mirror. With ZB_MANIFEST the plans and their destinations are the declared ones, each from its zetup file
+#      (dst_blackhole=), and the pool is not searched for stored plans: a stored plan that is not declared is never seeded (the pre-start,
+#      znapzend-sync.sh, reports and removes it), nor is a declared plan without a destination (snapshots only).
+#      Without ZB_MANIFEST the plans are the datasets that store one, and the destination is the stored property.
+# No listing here walks snapshots it does not need: `zfs get -r` includes them unless a type is named (`zfs list -r` too, on a pool with
+# listsnapshots=on), and on a pool with many snapshots that walk takes minutes and delays writers.
 set -uo pipefail
 
 TOKENFILE=${ZB_TOKENFILE:?ZB_TOKENFILE is not set}
@@ -99,13 +102,15 @@ newest_plan_snapshot() {
   printf '%s' "$best"
 }
 
-mapfile -t ROOTS < <(zfs get -s local -Ho name,value org.znapzend:enabled -r solid 2>/dev/null | awk '$2=="on"{print $1}')
-# With the manifest, a plan declared since the last run is seeded in this run too (its properties are written only by the pre-start that follows).
+# The plan roots. With the manifest they are the declared plans that have a destination, also one declared since the last run (its properties
+# are written only by the pre-start that follows).
+ROOTS=()
 if [ -n "$MANIFEST" ]; then
   for mds in "${!DECLARED[@]}"; do
-    [ -n "${DECLARED[$mds]}" ] || continue
-    printf '%s\n' "${ROOTS[@]:-}" | grep -qxF -- "$mds" || ROOTS+=("$mds")
+    [ -n "${DECLARED[$mds]}" ] && ROOTS+=("$mds")
   done
+else
+  mapfile -t ROOTS < <(zfs get -s local -Ho name,value org.znapzend:enabled -r -t filesystem,volume solid 2>/dev/null | awk '$2=="on"{print $1}')
 fi
 
 # Collect every missing (src, dst, tsformat) triple across all plans first, THEN sort shallowest destination first, so a parent dataset
@@ -115,12 +120,7 @@ for root in "${ROOTS[@]:-}"; do
   [ -z "$root" ] && continue
   is_excluded "$root" && continue
   if [ -n "$MANIFEST" ]; then
-    if [ -z "${DECLARED[$root]+x}" ]; then
-      echo "znapzend-bootstrap: $root carries a stored plan that is no longer declared (znapzend's pre-start removes it) — skipped"
-      continue
-    fi
     dst=${DECLARED[$root]}
-    [ -n "$dst" ] || continue   # a declared plan without a destination: snapshots only, nothing to seed
     stored=$(zfs get -Ho value org.znapzend:dst_blackhole "$root" 2>/dev/null)
     if [ -n "$stored" ] && [ "$stored" != "-" ] && [ "$stored" != "$dst" ]; then
       echo "znapzend-bootstrap: $root moves from $stored to $dst (znapzend's pre-start writes the new destination); seeding against $dst"
@@ -154,7 +154,7 @@ for root in "${ROOTS[@]:-}"; do
     # for days. The repair unit could not repair the one case it was written for.
     #
     # The root is safe to include: `rel` is empty for it, so `dst_ds` is exactly `$dst`.
-  done < <(zfs list -H -o name -r "$root" 2>/dev/null)
+  done < <(zfs list -H -o name -r -t filesystem,volume "$root" 2>/dev/null)
 done
 
 if [ "${#missing[@]}" -gt 0 ]; then

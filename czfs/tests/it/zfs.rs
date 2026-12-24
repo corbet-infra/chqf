@@ -1,6 +1,29 @@
 //! Parsing the `zfs` JSON documents.
 
-use czfs::zfs::ZfsJson;
+use czfs::zfs::{CommandZfs, Zfs, ZfsJson};
+
+#[test]
+fn a_recursive_get_does_not_walk_snapshots() {
+    let dir = std::env::temp_dir().join(format!("czfs-get-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("stub dir");
+    let stub = dir.join("zfs");
+    let log = dir.join("calls.log");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf '{{\"datasets\":{{}}}}'\n",
+        log.display()
+    );
+    crate::common::write_and_run(&stub, &script, || {
+        let zfs = CommandZfs::with_program(stub.display().to_string());
+        zfs.get("tank", &["compression"], true).expect("recursive");
+        zfs.get("tank", &["compression"], false).expect("one");
+    });
+    let calls = std::fs::read_to_string(&log).expect("calls");
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+    assert_eq!(
+        calls,
+        "get -j -p -r -t filesystem,volume compression tank\nget -j -p compression tank\n"
+    );
+}
 
 #[test]
 fn a_recorded_zfs_get_document_parses() {

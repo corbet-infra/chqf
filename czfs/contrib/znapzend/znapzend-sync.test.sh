@@ -29,6 +29,7 @@ d() { echo "$STATE/${1//\//%}"; }
 cmd=$1; shift
 case $cmd in
   get)
+    echo "get $*" >> "$STATE.reads"
     out=; prop=; targets=()
     while [ $# -gt 0 ]; do
       case $1 in
@@ -92,7 +93,7 @@ chmod +x "$bin/znapzendzetup"
 
 # ── a world: two declared plans on the synthetic pools tank and backup ────────────────────────────────────
 STATE=$root/state
-rmtree "$STATE"; rmtree "$STATE.log"
+rmtree "$STATE"; rmtree "$STATE.log"; rmtree "$STATE.reads"
 mkdir -p "$STATE"; : > "$STATE.log"
 mkds() { # NAME [PROP=VALUE ...] with full property names such as org.znapzend:enabled=on
   local n=$1; shift
@@ -154,6 +155,9 @@ done
 hasnt "$STATE.log" "org.znapzend:src="
 [ "$(cat "$STATE/tank%data/props/org.znapzend:dst_backup_mbuffer_size")" = 1G ] || fail "case 2: derived dst mbuffer_size not stored"
 [ ! -e "$STATE/tank%data/props/org.znapzend:src" ] || fail "case 2: src must not be stored as a property"
+bad=$(grep -E -- ' -r( |$)' "$STATE.reads" | grep -vF -- ' -t filesystem,volume ' || true)
+[ -z "$bad" ] || fail "case 2: a recursive read without a type walks snapshots: $bad"
+[ "$(grep -cE -- ' -r( |$)' "$STATE.reads")" = 1 ] || fail "case 2: one recursive read, the search for stored plans"
 echo "ok 2: the initial sync writes all declared and derived keys in one zfs set per dataset, src excluded"
 
 # ── case 3: a re-run over a current declaration writes nothing ────────────────────────────────────────────

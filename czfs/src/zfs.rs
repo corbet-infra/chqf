@@ -78,7 +78,7 @@ impl ZfsJson {
 
 /// Observed ZFS state, behind a trait so tests and `--state` use fixtures.
 pub trait Zfs {
-    /// Properties of `target`, and of its descendants when `recursive`.
+    /// Properties of `target`, and of its descendant filesystems and volumes when `recursive`.
     fn get(&self, target: &str, properties: &[&str], recursive: bool) -> Result<PropertySets>;
 
     /// Whether `dataset` exists.
@@ -130,8 +130,9 @@ impl Zfs for CommandZfs {
             "-j".to_owned(),
             "-p".to_owned(),
         ];
+        // Without a type `zfs get -r` walks every snapshot too.
         if recursive {
-            argv.push("-r".to_owned());
+            argv.extend(["-r", "-t", "filesystem,volume"].map(str::to_owned));
         }
         argv.extend(properties.iter().map(|property| (*property).to_owned()));
         argv.push(target.to_owned());

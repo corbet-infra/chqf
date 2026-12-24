@@ -70,6 +70,17 @@ pub fn spawn_gated(
     child
 }
 
+/// Write the stub `script` at `path` and call `run` under the lock, for code that forks inside this process.
+pub fn write_and_run(path: &std::path::Path, script: &str, run: impl FnOnce()) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let _gate = EXEC_GATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::fs::write(path, script).expect("write the stub");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("stub mode");
+    run();
+}
+
 /// Write the stubs with `write`, spawn `command` and release the lock at the fork; then wait for the command.
 pub fn run_gated(
     write: impl FnOnce(),

@@ -26,10 +26,11 @@ set -u
 d() { echo "$STATE/${1//\//%}"; }
 exists() { [ -d "$(d "$1")" ]; }
 cmd=$1; shift
+case $cmd in get|list) echo "$cmd $*" >> "$STATE.reads" ;; esac
 case $cmd in
   get)
     case "$*" in
-      "-s local -Ho name,value org.znapzend:enabled -r solid")
+      "-s local -Ho name,value org.znapzend:enabled -r -t filesystem,volume solid")
         for dir in "$STATE"/*/; do
           [ -e "${dir}props/org.znapzend:enabled" ] || continue
           n=$(basename "$dir"); printf '%s\t%s\n' "${n//%//}" "$(cat "${dir}props/org.znapzend:enabled")"
@@ -41,11 +42,11 @@ case $cmd in
     esac ;;
   list)
     case "$*" in
-      "-H -o name -r "*) # -H -o name -r ROOT: the root first, then its descendants
-        exists "$5" || exit 1
+      "-H -o name -r -t filesystem,volume "*) # ... ROOT: the root first, then its descendants
+        exists "$7" || exit 1
         for dir in "$STATE"/*/; do
           n=$(basename "$dir"); n=${n//%//}
-          case "$n" in "$5"|"$5"/*) echo "$n";; esac
+          case "$n" in "$7"|"$7"/*) echo "$n";; esac
         done | sort ;;
       "-H -o name "*) exists "$4" || { echo "cannot open '$4': dataset does not exist" >&2; exit 1; }; echo "$4" ;; # -H -o name DATASET
       "-t snapshot -H -o name,creation -p -d 1 "*)
@@ -100,7 +101,7 @@ mkds() { # NAME TYPE [PROP=VALUE ...]
 snaps() { local n=$1; shift; : > "$STATE/${n//\//%}/snaps"; local s; for s in "$@"; do printf '%s\t%s\n' "${s%=*}" "${s#*=}" >> "$STATE/${n//\//%}/snaps"; done; }
 world() {
   export STATE=$root/state-$1
-  rmtree "$STATE"; rmtree "$STATE.log"; rmtree "$STATE.pushes"; rmtree "$STATE.writes"
+  rmtree "$STATE"; rmtree "$STATE.log"; rmtree "$STATE.pushes"; rmtree "$STATE.writes"; rmtree "$STATE.reads"
   mkdir -p "$STATE"; : > "$STATE.log"; : > "$STATE.pushes"
   # root 1: filesystems; the plan names the default tsformat
   mkds solid/tree/data filesystem org.znapzend:enabled=on org.znapzend:dst_blackhole=blackhole/mirror/streams/zfs/host/tree/data 'org.znapzend:tsformat=%Y-%m-%d-%H%M%S'
@@ -133,6 +134,14 @@ run() { # env VAR=VALUE ... → the script's output in $root/out-<case>, its exi
       ZB_EXCLUDES="solid/tree/data/skipme" "$@" bash "$script" > "$root/out-$c" 2>&1 && echo 0 > "$root/rc-$c" || echo $? > "$root/rc-$c"
 }
 dest() { [ -d "$STATE/${1//\//%}" ]; }
+# every recursive read names its types, so that none walks the snapshots of a tree
+no_snapshot_walk() {
+  local bad
+  bad=$(grep -E -- ' -r( |$)' "$STATE.reads" | grep -vF -- ' -t filesystem,volume ' || true)
+  [ -z "$bad" ] || fail "a recursive read without a type walks snapshots: $bad"
+}
+# the seeds of the log, with the names of the snapshots this run made replaced
+seeds() { grep '^receive ' "$STATE.log" | sed -E 's/@[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}$/@made/' | sort; }
 
 # ── case 1: the normal night with two new zvols ──────────────────────────────────────────────────────────────────────────────────────
 world 1
@@ -165,6 +174,9 @@ hasnt "$STATE.log" "receive blackhole/mirror/streams/zfs/host/tree/data/existing
 [ "$(wc -l < "$STATE.pushes")" = 1 ] || fail "case 1: expected one push"
 has "$STATE.pushes" "https://gatus.invalid/push/backups_znapzend-bootstrap?success=true&error="
 has "$STATE.pushes" "5%20dataset(s)%20bootstrapped%20this%20run"
+has "$STATE.reads" "org.znapzend:enabled -r -t filesystem,volume solid"
+no_snapshot_walk
+seeds > "$root/seeds-stored"
 echo "ok 1: new zvols are seeded without canmount, the filesystem behind them too, seeds come from znapzend-named snapshots"
 
 # ── case 2: running again finds nothing missing and writes nothing ───────────────────────────────────────────────────────────────────
@@ -219,7 +231,7 @@ echo "ok 6: no token, no push, seeds still done"
 # after this unit). A plan declared since the last run (users/nixos) has no stored property yet; a stored plan is no longer declared; a declared
 # plan has no destination (snapshots only).
 export STATE=$root/state-7
-rmtree "$STATE"; rmtree "$STATE.log"; rmtree "$STATE.pushes"
+rmtree "$STATE"; rmtree "$STATE.log"; rmtree "$STATE.pushes"; rmtree "$STATE.reads"
 mkdir -p "$STATE"; : > "$STATE.log"; : > "$STATE.pushes"
 for ds in blackhole/mirror blackhole/mirror/streams blackhole/mirror/streams/zfs blackhole/mirror/streams/zfs/host blackhole/mirror/streams/zfs/host/tree \
           blackhole/mirror/streams/zfs/host/tree/data blackhole/mirror/streams/zfs/host/tree/data/alpha blackhole/mirror/streams/zfs/host/users \
@@ -240,9 +252,12 @@ hasnt "$STATE.log" "receive blackhole/mirror/tree"
 hasnt "$STATE.log" "receive blackhole/mirror/streams/zfs/host/tree/data"
 has "$STATE.log" "receive blackhole/mirror/streams/zfs/host/users/nixos from solid/users/nixos@2001-12-08-030000"
 has "$root/out-7" "solid/tree/data moves from blackhole/mirror/tree/ctr/data to blackhole/mirror/streams/zfs/host/tree/data"
-has "$root/out-7" "solid/retired carries a stored plan that is no longer declared"
+# the pool is not walked for stored plans: the undeclared one is not even read
+hasnt "$STATE.reads" "org.znapzend:enabled"
+hasnt "$STATE.reads" "solid/retired"
+no_snapshot_walk
 has "$STATE.pushes" "1%20dataset(s)%20bootstrapped%20this%20run"
-echo "ok 7: with the manifest, the declared destination wins: a renamed mirror is not seeded again, a new plan is seeded in its first run"
+echo "ok 7: with the manifest, the declared destination wins: a renamed mirror is not seeded again, a new plan is seeded in its first run, no walk"
 
 # ── case 8: a manifest that cannot be read stops the run before anything is written ──────────────────────────────────────────────────
 : > "$STATE.log"; : > "$STATE.pushes"
@@ -251,5 +266,20 @@ run 8 ZB_MANIFEST="$root/no-such-manifest"
 [ ! -s "$STATE.log" ] || fail "case 8: something was written without a readable manifest"
 has "$root/out-8" "refusing to guess the destinations"
 echo "ok 8: an unreadable manifest refuses instead of guessing"
+
+# ── case 9: a manifest that declares what the pool stores seeds the same datasets as the search of the pool ──────────────────────────
+world 9
+: > "$root/manifest-9"
+for r in data vms zdata; do
+  printf 'dst_blackhole=blackhole/mirror/streams/zfs/host/tree/%s\n' "$r" > "$root/zetup-9-$r"
+  printf 'solid/tree/%s\t%s\n' "$r" "$root/zetup-9-$r" >> "$root/manifest-9"
+done
+run 9 ZB_MANIFEST="$root/manifest-9"
+[ "$(cat "$root/rc-9")" = 0 ] || { cat "$root/out-9" >&2; fail "case 9: exit status"; }
+seeds > "$root/seeds-declared"
+diff "$root/seeds-stored" "$root/seeds-declared" || fail "case 9: the declared plans seed other datasets than the stored ones"
+[ "$(wc -l < "$root/seeds-declared")" = 5 ] || fail "case 9: expected five seeds"
+no_snapshot_walk
+echo "ok 9: the declared plans seed exactly what the search of the pool found, without searching it"
 
 echo "znapzend-bootstrap: all cases passed"
