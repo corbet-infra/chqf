@@ -8,6 +8,8 @@ Changed since 0.1.1, for whoever calls `czfs`:
 - `plan converge --apply`: after a failed `chown` or `chmod` the other actions still run, and the run ends with exit
   status 1. A large tree takes several `chown` calls instead of one too long to start.
 - `plan converge`: without `--state` it now reads the live system (before, `--state` was required).
+- `plan converge`: a path where the walk skipped entries and found nothing is not told as `dataset.converged`; it is
+  a `dataset.drift` with `reason: skipped` and their number.
 - `zil-sample collect`: fails with the reason when a program it needs cannot run or fails, instead of printing zeros.
 - New: `layout verify`, a read-only check of partition tables.
 - New: `hide <TYPES>`, which takes over the job of the `gvfs-hide-mounts` program.

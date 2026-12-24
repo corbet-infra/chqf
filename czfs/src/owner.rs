@@ -222,9 +222,11 @@ fn reconcile_one(
     let recursive = kind == Kind::Leaf || owned.recurse;
     let wanted = format!("{}:{}", owned.uid, owned.gid);
     let mut changed = false;
+    let mut skipped = 0;
 
     if recursive {
         let walk = fs.mis_owned(path, owned.uid, owned.gid, prune);
+        skipped = walk.skipped.len();
         report.skipped.extend(walk.skipped);
         let paths = walk.paths;
         if !paths.is_empty() {
@@ -312,13 +314,27 @@ fn reconcile_one(
         changed = true;
     }
 
-    if !changed {
+    if !changed && skipped == 0 {
         plan.emit(log.emit(
             at,
             "dataset.converged",
             subject(),
             Severity::Info,
             json!({ "path": shown }),
+        ));
+    } else if !changed {
+        // What a walk could not read may be mis-owned: nothing found is not converged.
+        plan.emit(log.emit(
+            at,
+            "dataset.drift",
+            subject(),
+            Severity::Warn,
+            json!({
+                "path": shown,
+                "reason": "skipped",
+                "skipped": skipped,
+                "detail": "the walk skipped entries, so the tree is not proven converged",
+            }),
         ));
     }
     Ok(())

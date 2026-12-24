@@ -62,3 +62,42 @@ fn a_recorded_zfs_list_document_parses() {
         ]
     );
 }
+
+/// The shape OpenZFS 2.3 writes (`zfs_main.c` and `zprop_nvlist_one_property`): every entry with name, type, pool and createtxg, every
+/// property with its value and a source OBJECT. Two properties per dataset, asked in one call.
+const OPENZFS_GET: &str = r#"{"output_version":{"command":"zfs get","vers_major":0,"vers_minor":1},"datasets":{
+"tank/apps":{"name":"tank/apps","type":"FILESYSTEM","pool":"tank","createtxg":"10","properties":{
+"compression":{"value":"zstd","source":{"type":"LOCAL","data":"-"}},
+"atime":{"value":"off","source":{"type":"DEFAULT","data":"-"}}}},
+"tank/apps/data":{"name":"tank/apps/data","type":"FILESYSTEM","pool":"tank","createtxg":"1176","properties":{
+"compression":{"value":"zstd","source":{"type":"INHERITED","data":"tank/apps"}},
+"atime":{"value":"off","source":{"type":"NONE","data":"-"}}}}}}"#;
+
+#[test]
+fn two_properties_in_openzfs_output_are_read() {
+    let parsed = ZfsJson::parse(OPENZFS_GET, "zfs get -j").expect("OpenZFS output parses");
+    let sets = parsed.properties();
+    let source = |dataset: &str, property: &str| sets[dataset][property].source.clone();
+
+    assert_eq!(sets["tank/apps"].len(), 2);
+    assert_eq!(sets["tank/apps"]["compression"].value, "zstd");
+    assert!(sets["tank/apps"]["compression"].is_local());
+    assert_eq!(source("tank/apps", "atime").as_deref(), Some("default"));
+    assert_eq!(sets["tank/apps/data"]["atime"].value, "off");
+    assert_eq!(
+        source("tank/apps/data", "compression").as_deref(),
+        Some("inherited from tank/apps")
+    );
+    assert_eq!(source("tank/apps/data", "atime").as_deref(), Some("-"));
+}
+
+/// `zfs list -j` carries properties too, each with a source object: the names must still be read.
+#[test]
+fn a_list_document_from_openzfs_parses() {
+    let text = r#"{"output_version":{"command":"zfs list","vers_major":0,"vers_minor":1},"datasets":{
+"tank":{"name":"tank","type":"FILESYSTEM","pool":"tank","createtxg":"1","properties":{
+"used":{"value":"290K","source":{"type":"NONE","data":"-"}},
+"available":{"value":"30.5G","source":{"type":"NONE","data":"-"}}}}}}"#;
+    let parsed = ZfsJson::parse(text, "zfs list -j").expect("OpenZFS output parses");
+    assert_eq!(parsed.names(), vec!["tank"]);
+}

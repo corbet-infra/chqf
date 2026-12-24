@@ -383,7 +383,7 @@ The library emits these event names through `cdrv::EventLog`, with source
 
 | Event | Severity | When |
 | --- | --- | --- |
-| `dataset.drift` | warn | property drift, a missing dataset, ownership or mode drift, an absent path |
+| `dataset.drift` | warn | property drift, a missing dataset, ownership or mode drift, an absent path, a walk that skipped entries (`reason: skipped`, with their number) |
 | `dataset.converged` | info | a dataset or path already matched, or a carve-out |
 | `disk.created` | info | a zvol is planned |
 | `image.cloned` | info | a base image is cloned |

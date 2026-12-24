@@ -17,8 +17,35 @@ pub struct PropertyValue {
     /// The property value, as ZFS words it.
     pub value: String,
     /// `local`, `default`, `inherited from ...`, `none` or `-`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "source_word")]
     pub source: Option<String>,
+}
+
+/// OpenZFS writes a source as `{"type": "INHERITED", "data": "tank/apps"}`; a recorded state file may carry the word itself. Both are
+/// read as the word the `SOURCE` column of `zfs get` shows.
+fn source_word<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Source {
+        Word(String),
+        Parts {
+            r#type: String,
+            #[serde(default)]
+            data: String,
+        },
+    }
+    Ok(
+        Option::<Source>::deserialize(deserializer)?.map(|source| match source {
+            Source::Word(word) => word,
+            Source::Parts { r#type, data } => match r#type.as_str() {
+                "INHERITED" => format!("inherited from {data}"),
+                "NONE" => "-".to_owned(),
+                other => other.to_ascii_lowercase(),
+            },
+        }),
+    )
 }
 
 impl PropertyValue {

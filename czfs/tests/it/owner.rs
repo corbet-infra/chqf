@@ -433,3 +433,42 @@ fn a_tree_too_long_for_one_call_takes_several_that_all_start() {
             .expect("the call fits the kernel's limit");
     }
 }
+
+/// A walk that skipped entries and found nothing proves nothing: no `dataset.converged`, an event that counts the skipped ones.
+#[test]
+fn a_walk_that_skipped_entries_is_not_converged() {
+    let state = common::state();
+    let converged = czfs::converge(
+        &common::declaration(),
+        &FixtureZfs::new(&state),
+        &FailingWalk {
+            inner: FixtureFs::new(&state),
+            root: "/tank/apps/data",
+        },
+        "example-host",
+        common::at(),
+    )
+    .expect("a failed walk does not fail the pass");
+
+    let events: Vec<serde_json::Value> = converged
+        .plan
+        .events
+        .iter()
+        .map(|event| serde_json::to_value(event).expect("event to json"))
+        .filter(|event| event["data"]["path"] == "/tank/apps/data")
+        .collect();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["type"], "dataset.drift", "{events:?}");
+    assert_eq!(events[0]["data"]["reason"], "skipped");
+    assert_eq!(events[0]["data"]["skipped"], 1);
+    assert_eq!(converged.report.ownership.skipped.len(), 1);
+    assert!(
+        converged
+            .report
+            .ownership
+            .changes
+            .iter()
+            .all(|change| change.path != std::path::Path::new("/tank/apps/data")),
+        "nothing to change: paths=0"
+    );
+}
