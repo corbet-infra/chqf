@@ -263,7 +263,9 @@ Convergence rules:
 - Shape sets only properties that are not `local` or whose value differs, so
   an inherited property is set on the dataset itself. Size properties
   (`recordsize`, `volblocksize`, `recsize`, anything ending in `quota` or
-  `reservation`) are compared in bytes, so `32K` equals `32768`.
+  `reservation`) are compared in bytes, so `32K` equals `32768`, and `none`
+  equals the `0` that `zfs get -p` writes. A declared `none` for a quota,
+  reservation or count limit is not set where it already holds by default.
 - A declared dataset that does not exist is reported as drift and never
   created.
 - Names in `class` must exist in `classes`, and a class may not declare the

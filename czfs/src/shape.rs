@@ -76,7 +76,10 @@ pub fn converge(
             let observed_value = current.and_then(|map| map.get(property));
             let needs_set = match observed_value {
                 None => true,
-                Some(value) => !value.is_local() || !values_equal(property, &value.value, want),
+                Some(value) => {
+                    !values_equal(property, &value.value, want)
+                        || !(value.is_local() || holds_unset(property, want))
+                }
             };
             if !needs_set {
                 continue;
@@ -161,12 +164,33 @@ fn values_equal(property: &str, current: &str, desired: &str) -> bool {
     if current.eq_ignore_ascii_case(desired) {
         return true;
     }
+    // `zfs get -p` writes "0" where a quota or reservation is "none".
+    let bytes = |text: &str| {
+        if text.eq_ignore_ascii_case("none") {
+            Some(0)
+        } else {
+            parse_size(text)
+        }
+    };
     if is_size_property(property)
-        && let (Some(left), Some(right)) = (parse_size(current), parse_size(desired))
+        && let (Some(left), Some(right)) = (bytes(current), bytes(desired))
     {
         return left == right;
     }
     false
+}
+
+/// Quotas, reservations and count limits are never inherited: a declared "none" holds without being set on the dataset, and
+/// `zfs get` reports it with the source `default`.
+fn holds_unset(property: &str, desired: &str) -> bool {
+    let desired = desired.trim();
+    match property {
+        "quota" | "refquota" | "reservation" | "refreservation" => {
+            desired.eq_ignore_ascii_case("none") || desired == "0"
+        }
+        "filesystem_limit" | "snapshot_limit" => desired.eq_ignore_ascii_case("none"),
+        _ => false,
+    }
 }
 
 fn is_size_property(property: &str) -> bool {

@@ -101,3 +101,33 @@ fn a_list_document_from_openzfs_parses() {
     let parsed = ZfsJson::parse(text, "zfs list -j").expect("OpenZFS output parses");
     assert_eq!(parsed.names(), vec!["tank"]);
 }
+
+/// Three answers as a real system gave them (OpenZFS 2.4.5); the pool name is an example and the size made up.
+const REAL_GET_PARSABLE: &str = r#"{"output_version":{"command":"zfs get","vers_major":0,"vers_minor":1},"datasets":{"tank":{"name":"tank","type":"FILESYSTEM","pool":"tank","createtxg":"1","properties":{"compression":{"value":"zstd","source":{"type":"LOCAL","data":"-"}},"atime":{"value":"off","source":{"type":"LOCAL","data":"-"}},"quota":{"value":"0","source":{"type":"DEFAULT","data":"-"}},"mountpoint":{"value":"/tank","source":{"type":"LOCAL","data":"-"}}}}}}"#;
+const REAL_GET: &str = r#"{"output_version":{"command":"zfs get","vers_major":0,"vers_minor":1},"datasets":{"tank":{"name":"tank","type":"FILESYSTEM","pool":"tank","createtxg":"1","properties":{"compression":{"value":"zstd","source":{"type":"LOCAL","data":"-"}},"quota":{"value":"none","source":{"type":"DEFAULT","data":"-"}}}}}}"#;
+const REAL_LIST: &str = r#"{"output_version":{"command":"zfs list","vers_major":0,"vers_minor":1},"datasets":{"tank":{"name":"tank","type":"FILESYSTEM","pool":"tank","createtxg":"1","properties":{"used":{"value":"1073741824","source":{"type":"NONE","data":"-"}},"quota":{"value":"0","source":{"type":"DEFAULT","data":"-"}},"compression":{"value":"zstd","source":{"type":"LOCAL","data":"-"}}}}}}"#;
+
+#[test]
+fn real_zfs_answers_are_read() {
+    let get = ZfsJson::parse(REAL_GET_PARSABLE, "zfs get -j")
+        .expect("get -j -p")
+        .properties();
+    assert_eq!(get["tank"].len(), 4);
+    assert!(get["tank"]["compression"].is_local());
+    assert_eq!(get["tank"]["quota"].value, "0");
+    assert_eq!(get["tank"]["quota"].source.as_deref(), Some("default"));
+
+    let plain = ZfsJson::parse(REAL_GET, "zfs get -j")
+        .expect("get -j")
+        .properties();
+    assert_eq!(plain["tank"]["quota"].value, "none");
+
+    let list = ZfsJson::parse(REAL_LIST, "zfs list -j").expect("list -j -p");
+    assert_eq!(list.names(), vec!["tank"]);
+    let used = &list.datasets["tank"].properties["used"];
+    assert_eq!(
+        used.source.as_deref(),
+        Some("-"),
+        "NONE reads as the column does"
+    );
+}

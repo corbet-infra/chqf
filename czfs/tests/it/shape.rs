@@ -183,3 +183,76 @@ fn an_undeclared_class_is_a_declaration_error() {
     .expect_err("an undeclared class must fail");
     assert!(matches!(error, czfs::Error::Declaration(_)));
 }
+
+/// One dataset whose class declares `property = desired`, against what `zfs get -j -p` reports: the planned `zfs set` calls.
+fn planned(property: &str, desired: &str, value: &str, source: &str) -> Vec<String> {
+    let decl: czfs::Declaration = serde_json::from_value(serde_json::json!({
+        "classes": { "c": { "properties": { property: desired } } },
+        "datasets": { "tank": { "class": "c" } },
+    }))
+    .expect("declaration");
+    let state: czfs::fixture::FixtureState = serde_json::from_value(serde_json::json!({
+        "datasets": { "datasets": { "tank": { "name": "tank", "type": "FILESYSTEM", "properties": {
+            property: { "value": value, "source": { "type": source, "data": "-" } },
+        } } } },
+    }))
+    .expect("state");
+    let (plan, _) = czfs::shape::converge(
+        &decl,
+        &FixtureZfs::new(&state),
+        &mut common::log(),
+        common::at(),
+    )
+    .expect("shape");
+    plan.actions.iter().map(czfs::Action::render).collect()
+}
+
+/// A second run changes nothing, whether zfs still calls the value a default or already local: `-p` writes "0" for a quota or
+/// reservation that is "none" and "none" for a count limit.
+#[test]
+fn a_declared_none_is_not_set_again() {
+    for (property, reported) in [
+        ("quota", "0"),
+        ("refquota", "0"),
+        ("reservation", "0"),
+        ("refreservation", "0"),
+        ("filesystem_limit", "none"),
+        ("snapshot_limit", "none"),
+    ] {
+        for source in ["DEFAULT", "LOCAL"] {
+            let actions = planned(property, "none", reported, source);
+            assert!(actions.is_empty(), "{property} {source}: {actions:?}");
+        }
+    }
+}
+
+#[test]
+fn a_declared_quota_is_set_once_and_a_wrong_one_is_changed() {
+    for property in ["quota", "refquota", "reservation", "refreservation"] {
+        assert_eq!(
+            planned(property, "10G", "0", "DEFAULT").len(),
+            1,
+            "{property}: unset"
+        );
+        assert!(
+            planned(property, "10G", "10737418240", "LOCAL").is_empty(),
+            "{property}: second run"
+        );
+        assert_eq!(
+            planned(property, "none", "10737418240", "LOCAL").len(),
+            1,
+            "{property}: removed"
+        );
+    }
+    for property in ["filesystem_limit", "snapshot_limit"] {
+        assert_eq!(
+            planned(property, "10", "none", "DEFAULT").len(),
+            1,
+            "{property}: unset"
+        );
+        assert!(
+            planned(property, "10", "10", "LOCAL").is_empty(),
+            "{property}: second run"
+        );
+    }
+}
