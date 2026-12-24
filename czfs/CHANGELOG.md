@@ -14,6 +14,7 @@
 - The ownership reconcile goes on after one error, as `reconcile.sh` did: a walk error and a failed `chown` or `chmod` each cost one `czfs: skipped:` line and the pass ends with `czfs: skipped N error(s)`; it exits 0 only if no `chown` or `chmod` failed or could not be started, and `applied N` counts only those that succeeded.
 - A large tree takes several `chown` calls instead of one too long to start.
 - `zil-sample collect` fails with the reason when `zpool`, `curl`, `dd` or `journalctl` cannot be run or fails. `Fs::mis_owned` returns a `Walk` (paths and skipped errors), `Action` has a `tolerant` flag and `Plan::run` returns the skipped errors.
+- `CommandZfs::get` passes several properties as one comma-separated list; before, `czfs plan converge` without `--state` failed on a class with more than one property.
 - The znapzend helpers and the recursive `CommandZfs::get` no longer walk snapshots (`-t filesystem,volume`). With `ZB_MANIFEST`, `znapzend-bootstrap.sh` asks only the declared plans and does not search the pool; a stored plan that is not declared is reported and removed by `znapzend-sync.sh` as before, and no longer named by the bootstrap.
 - The `nixfs-zfs` static binary is bundled beside `czfs` in the release, at the same version.
 - `contrib/textfiles/o11y-zpool-textfile.sh`, and offline tests for `znapzend-{sync,slot,proof}.sh`.

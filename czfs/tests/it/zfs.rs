@@ -14,14 +14,15 @@ fn a_recursive_get_does_not_walk_snapshots() {
     );
     crate::common::write_and_run(&stub, &script, || {
         let zfs = CommandZfs::with_program(stub.display().to_string());
-        zfs.get("tank", &["compression"], true).expect("recursive");
+        zfs.get("tank", &["compression", "atime"], true)
+            .expect("recursive");
         zfs.get("tank", &["compression"], false).expect("one");
     });
     let calls = std::fs::read_to_string(&log).expect("calls");
     std::fs::remove_dir_all(&dir).expect("cleanup");
     assert_eq!(
         calls,
-        "get -j -p -r -t filesystem,volume compression tank\nget -j -p compression tank\n"
+        "get -j -p -r -t filesystem,volume compression,atime tank\nget -j -p compression tank\n"
     );
 }
 

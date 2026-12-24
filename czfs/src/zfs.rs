@@ -134,7 +134,8 @@ impl Zfs for CommandZfs {
         if recursive {
             argv.extend(["-r", "-t", "filesystem,volume"].map(str::to_owned));
         }
-        argv.extend(properties.iter().map(|property| (*property).to_owned()));
+        // The properties are one argument: a second word would be read as a dataset.
+        argv.push(properties.join(","));
         argv.push(target.to_owned());
         let text = capture(&argv)?;
         Ok(ZfsJson::parse(&text, "zfs get -j")?.properties())
