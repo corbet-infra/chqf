@@ -13,6 +13,7 @@ its own directory, its own licence files and its own manifest.
 | `czfs` | Rust crate: library and command | Converges the shape of ZFS datasets and the ownership of their files, resets instance disks and checks a partition layout read-only. A pass only prints a plan; it acts only with `--apply`. `czfs hide` is a service that keeps mounts of named types out of the file manager's device list. Ships helper scripts for scheduled snapshots, pool scrub health, per-group views, and ZFS pool textfile metrics | [`czfs/`](czfs/) (`src/`, `contrib/`, [`docs/`](czfs/docs/)) | the infrastructure repository reads the helper scripts of `contrib/` as files at a version tag |
 | `crfs` | Ansible collection `corbet.crfs` | RustFS (an S3-compatible, erasure-coded object store) as rootless `systemd --user` units on unprivileged accounts, with a TLS leaf per node, bucket and user setup, and an account quota watch | [`crfs/`](crfs/) (`roles/`, `playbooks/`, `scripts/`, `tests/`) | the infrastructure repository's playbooks, installed as a git collection pinned by commit |
 | `cswd` | Ansible collection `corbet.cswd`, with the Rust command `swfs-tool` | SeaweedFS as rootless `systemd --user` units with mutual TLS on unprivileged accounts, a filer watchdog and a health report per box. `swfs-tool` runs the rolling apply, judges an S3 gateway by outcome, and also holds the Rust replacement of `cvgw` (`swfs-tool reconcile-s3`, reconciling VersityGW users and bucket owners from a JSON list) | [`cswd/`](cswd/) (`roles/`, `playbooks/`, `tools/swfs-tool/`, `patches/`) | the infrastructure repository's playbooks (git collection pinned by commit); `swfs-tool` and the patched SeaweedFS archive as release files (version and checksum) |
+| `cvgw` | POSIX shell script (needs `jq` and `versitygw`), superseded by `swfs-tool reconcile-s3` | Makes the users and bucket owners of a VersityGW match a JSON list | [`cvgw/`](cvgw/) (`bin/`, `tests/`) | no release |
 | `gvfs-hide-mounts` | Rust command (std only), superseded by `czfs hide` | Tags every mount of a configured filesystem type with `x-gvfs-hide` in `/run/mount/utab`, so it never shows as an ejectable Device in Thunar/Nautilus. The job is now `czfs hide`; this program stays until infra calls that | [`gvfs-hide-mounts/`](gvfs-hide-mounts/) (`src/`) | no release; the infrastructure repository still compiles its own copy of the source |
 | `cjfs` | bash script (needs `jq` and `yq`) | One set of JuiceFS client settings for every volume: the shared gateway Deployment and every CSI mountPodPatch entry carry the required flags/options with no resource limits; documented exceptions are listed in environment variables. Moved in from `corbet-infra/cjfs` byte for byte | [`cjfs/`](cjfs/) (`bin/`, `tests/`) | the infrastructure repository fetches the released tarball by version and checksum (`lib/cjfs-pin.json`, when a caller exists); today no infra caller (`cjfs-check-options` is named nowhere in infra) |
 | `nixfs-zfs` | Rust command (std only) | Create-only convergence of ZFS datasets against a declared catalog, and a catalog generator for live pools (`converge`, `catalog`, `nodes`), driven by the shared `zfs-policy.json`. Moved in from `corbet-nix/nixfs-corbet-ch/tools/nixfs-zfs/` (plus `lib/zfs-policy.json`) | [`nixfs-zfs/`](nixfs-zfs/) (`src/`, `tests/`, `zfs-policy.json`) | the `czfs` release ships its static binary beside `czfs`; `corbet-nix/nixfs-corbet-ch` is to fetch that released binary from the next `czfs-v*` release |
@@ -20,10 +21,13 @@ its own directory, its own licence files and its own manifest.
 
 ## History
 
-Every package was imported with its complete history from its former repository (`czfs`, `crfs`, `cswd`, `cjfs`).
-The original commits are in this repository with their original hashes and signatures; one commit per
+Every package was imported with its complete history from its former repository (`czfs`, `crfs`, `cswd`, `cjfs`, `cvgw`).
+The original commits are in this repository; where the history held real addresses, a login name or dated internal notes, they
+were replaced in it, and the commits that held them, with all commits after them, have new hashes and signatures. One commit per
 package then moves the whole tree into the package's directory without changing a byte of content. Use
-`git blame` for the origin of a line.
+`git blame` for the origin of a line. `cvgw` came differently: a merge that changes no file carries its
+history, so the history of its files is asked at that merge's `cvgw` parent, under the old paths. The same
+merge carries the commits made in `czfs` and `cswd` after their import.
 
 For the history of one file, ask twice: `git log --oneline main -- <package>/<file>` gives the move commit
 and everything after it, `git log --oneline <move commit>^ -- <file>` gives the history before the move,
@@ -34,10 +38,10 @@ move commit it misses everything after it.
 
 `git describe` and `git bisect` across the merges of the packages are not meaningful: a range counts the
 commits of every package, and the old commits have no `<package>/` directory. Inside one package's old
-history they work as before; start `git bisect` with the old tip as the bad commit (`819c27e` czfs,
-`5328d20` crfs, `d1288fb` cswd).
+history they work as before; start `git bisect` with the old tip as the bad commit (`4342a18` czfs,
+`5328d20` crfs, `07c4b23` cswd).
 
-The old tags are carried with the package name in front, as the original tag objects: `czfs-v0.1.0`,
+The old tags are carried with the package name in front (on the commits as they are now): `czfs-v0.1.0`,
 `cswd-v0.1.0`, `cswd-v0.2.0`.
 
 ## Checks and releases
@@ -51,6 +55,7 @@ are never edited by hand):
 | `crfs` | the two fixture tests (`tests/fixture/`) |
 | `cswd` | the tests of the `swfs-tool` crate (a fake S3 and a fake runner; no network) and the Python unit tests of the helper scripts |
 | `gvfs-hide-mounts` | `cargo fmt`, `cargo test` and `cargo clippy` of the crate |
+| `cvgw` | `sh cvgw/tests/run.sh` (a stand-in for `versitygw`; needs `jq`) |
 | `cjfs` | `bash cjfs/tests/run.sh` (the fixtures and a deliberately drifting copy; needs `jq` and `yq`) |
 | `nixfs-zfs` | `cargo fmt`, `cargo test` and `cargo clippy` of the crate |
 | `sync` | `bash sync/tests/run.sh` (stubbed `ip`, `ssh`, `rsync` and `curl`; offline) |
@@ -73,5 +78,5 @@ The packages do not share one licence, so there is no licence file at the root. 
 terms in its own directory: `czfs/` is LGPL-3.0-only with the LGPL-3.0 linking exception (`LICENSE`,
 `LICENSE.md`, `LICENSES/`); `crfs/` and `cswd/` are LGPL-3.0-or-later (`LICENSE`, with the GPL text in
 `COPYING`); `gvfs-hide-mounts/` is MIT (`LICENSE`); `cjfs/` is LGPL-3.0-or-later (`LICENSE`, with the GPL text in `COPYING`);
-`nixfs-zfs/` is MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`); `sync/` is LGPL-3.0-or-later
+`nixfs-zfs/` is MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`); `sync/` and `cvgw/` are LGPL-3.0-or-later
 (`LICENSE`, with the GPL text in `COPYING`).

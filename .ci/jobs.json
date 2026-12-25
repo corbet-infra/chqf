@@ -2,7 +2,7 @@
   "schema": 1,
   "generator": "ccid render v1",
   "tool_revision": "",
-  "manifest_sha256": "d65a0c52c73115dd7b70e678009c791162a4f71ad56abfb8ac85513b33036272",
+  "manifest_sha256": "912aff30f4d7e90f1c85731dac4e9c0fbdd7818023f6b6d1ae3774d142639668",
   "jobs": {
     "verify": {
       "job": "verify",
@@ -15,6 +15,7 @@
         "cswd-unit",
         "gvfs-hide-mounts-rust",
         "cjfs",
+        "cvgw",
         "nixfs-zfs-rust",
         "sync-tools",
         "portable-paths"

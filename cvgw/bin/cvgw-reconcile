@@ -1,0 +1,53 @@
+#!/bin/sh
+# SPDX-License-Identifier: LGPL-3.0-or-later
+# cvgw-reconcile: make the users and bucket owners of a VersityGW match a JSON list. Meant as a container postStart hook.
+#
+# Usage: cvgw-reconcile BUCKETS.json
+#   BUCKETS.json  [{"bucket": "name", "access_env": "NAME_ACCESS_KEY", "secret_env": "NAME_SECRET_KEY"}, ...]
+#                 access_env / secret_env NAME environment variables; the keys themselves never appear in the file.
+# Environment:
+#   ROOT_ACCESS_KEY, ROOT_SECRET_KEY   the gateway's root credential (admin plane)
+#   ADMIN_ENDPOINT_URL                 default http://127.0.0.1:7071 (keep the admin plane on loopback)
+#   CVGW_WAIT                          seconds to wait for the admin endpoint, default 30
+# One bad entry never stops the others and the script always ends 0 (a failing hook would kill the gateway container);
+# failures go to PID 1's stderr and are judged from outside by outcome (swfs-tool verify-s3).
+# Needs: sh, jq, versitygw.
+set -eu
+
+[ $# -eq 1 ] || { echo "usage: cvgw-reconcile BUCKETS.json" >&2; exit 2; }
+list=$1
+export ADMIN_ACCESS_KEY="${ROOT_ACCESS_KEY:?ROOT_ACCESS_KEY is not set}"
+export ADMIN_SECRET_KEY="${ROOT_SECRET_KEY:?ROOT_SECRET_KEY is not set}"
+export ADMIN_ENDPOINT_URL="${ADMIN_ENDPOINT_URL:-http://127.0.0.1:7071}"
+
+log() { echo "cvgw reconcile: $*" 2>/dev/null >> /proc/1/fd/2 || echo "cvgw reconcile: $*" >&2; }
+
+ready=0
+i=0
+while [ "$i" -lt "${CVGW_WAIT:-30}" ]; do
+  if versitygw admin list-users >/dev/null 2>&1; then ready=1; break; fi
+  i=$((i + 1)); sleep 1
+done
+if [ "$ready" != 1 ]; then
+  log "FAILED the admin endpoint did not answer; no identity reconciled"
+  exit 0
+fi
+
+# reconcile ACCESS SECRET BUCKET: the user (create, else update to the same values) owns the bucket (create, else take over).
+reconcile() {
+  versitygw admin create-user --access "$1" --secret "$2" --role user >/dev/null 2>&1 \
+    || versitygw admin update-user --access "$1" --secret "$2" --role user >/dev/null 2>&1 \
+    || return 1
+  versitygw admin create-bucket --bucket "$3" --owner "$1" >/dev/null 2>&1 \
+    || versitygw admin change-bucket-owner --bucket "$3" --owner "$1" >/dev/null 2>&1 \
+    || return 1
+}
+
+jq -r '.[] | [.bucket, .access_env, .secret_env] | @tsv' "$list" | while IFS="$(printf '\t')" read -r bucket aenv senv; do
+  access=$(printenv "$aenv" 2>/dev/null || true)
+  secret=$(printenv "$senv" 2>/dev/null || true)
+  if [ -z "$access" ] || [ -z "$secret" ]; then log "FAILED $bucket: $aenv or $senv is not set"; continue; fi
+  reconcile "$access" "$secret" "$bucket" || log "FAILED $bucket"
+done
+log "done (failures, if any, are listed above)"
+exit 0

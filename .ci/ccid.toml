@@ -81,6 +81,12 @@ cache_tools = [["rustc", "-vV"], ["cargo", "--version"]]
 kind = "commands"
 commands = [["bash", "cjfs/tests/run.sh"]]
 
+# --- cvgw ---------------------------------------------------------------------------------------------------------------------
+# The script's own test (a stand-in for versitygw; needs jq).
+[checks.cvgw]
+kind = "commands"
+commands = [["sh", "cvgw/tests/run.sh"]]
+
 # --- nixfs-zfs ----------------------------------------------------------------------------------------------------------------
 # Create-only ZFS dataset convergence moved in from nixfs-corbet-ch (std-only crate).
 [checks.nixfs-zfs-rust]
@@ -102,7 +108,7 @@ commands = [["bash", "sync/tests/run.sh"]]
 [jobs.verify]
 scheduler = "forgejo"
 runs_on = "linux"
-checks = ["czfs-rust", "czfs-contrib", "crfs-fixtures", "cswd-test", "cswd-unit", "gvfs-hide-mounts-rust", "cjfs", "nixfs-zfs-rust", "sync-tools"]
+checks = ["czfs-rust", "czfs-contrib", "crfs-fixtures", "cswd-test", "cswd-unit", "gvfs-hide-mounts-rust", "cjfs", "cvgw", "nixfs-zfs-rust", "sync-tools"]
 workflow = "ci"
 command = ["ccid:run-declared-checks"]
 
