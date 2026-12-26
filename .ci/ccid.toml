@@ -105,10 +105,28 @@ cache_tools = [["rustc", "-vV"], ["cargo", "--version"]]
 kind = "commands"
 commands = [["bash", "sync/tests/run.sh"]]
 
+# --- csrm ---------------------------------------------------------------------------------------------------------------------
+# Storage resource management: the workspace keeps its own Cargo.toml and Cargo.lock under csrm/ (crates csrm and csrm-ledger). The commands are the
+# ones its own repository ran.
+[checks.csrm-rust]
+kind = "commands"
+commands = [
+  ["cargo", "fmt", "--manifest-path", "csrm/Cargo.toml", "--all", "--", "--check"],
+  ["cargo", "clippy", "--all-targets", "--locked", "--manifest-path", "csrm/Cargo.toml", "--", "-D", "warnings"],
+  ["cargo", "test", "--locked", "--manifest-path", "csrm/Cargo.toml"],
+]
+cache_tools = [["rustc", "-vV"], ["cargo", "--version"]]
+
+[checks.csrm-advisories]
+kind = "commands"
+commands = [["cargo", "deny", "--manifest-path", "csrm/Cargo.toml", "--locked", "check", "advisories"]]
+# never cached: the advisory database changes while these files do not
+cache = false
+
 [jobs.verify]
 scheduler = "forgejo"
 runs_on = "linux"
-checks = ["czfs-rust", "czfs-contrib", "crfs-fixtures", "cswd-test", "cswd-unit", "gvfs-hide-mounts-rust", "cjfs", "cvgw", "nixfs-zfs-rust", "sync-tools"]
+checks = ["czfs-rust", "czfs-contrib", "crfs-fixtures", "cswd-test", "cswd-unit", "gvfs-hide-mounts-rust", "cjfs", "cvgw", "nixfs-zfs-rust", "sync-tools", "csrm-rust", "csrm-advisories"]
 workflow = "ci"
 command = ["ccid:run-declared-checks"]
 
@@ -138,8 +156,15 @@ commands = [["bash", ".ci/cjfs-release-build.sh"]]
 # never cached: a cached check sees only its declared environment, and the release run hands over CIDR_RELEASE_*
 cache = false
 
+# The csrm release is one static Linux binary (x86_64, musl: csrm), built only when a release is dispatched. The tag is csrm-v<version>.
+[checks.csrm-release-build]
+kind = "commands"
+commands = [["bash", ".ci/csrm-release-build.sh"]]
+# never cached: a cached check sees only its declared environment, and the release run hands over CIDR_RELEASE_*
+cache = false
+
 [runtime]
-tools = ["go", "uv", "jq", "yq"]   # nixpkgs attributes; jq and the Python yq for the cjfs test
+tools = ["go", "uv", "jq", "yq", "cargo-deny"]   # nixpkgs attributes; jq and the Python yq for the cjfs test, cargo-deny for csrm
 
 [toolchain]
 

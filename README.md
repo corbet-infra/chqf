@@ -17,11 +17,12 @@ its own directory, its own licence files and its own manifest.
 | `gvfs-hide-mounts` | Rust command (std only), superseded by `czfs hide` | Tags every mount of a configured filesystem type with `x-gvfs-hide` in `/run/mount/utab`, so it never shows as an ejectable Device in Thunar/Nautilus. The job is now `czfs hide`; this program stays until infra calls that | [`gvfs-hide-mounts/`](gvfs-hide-mounts/) (`src/`) | no release; the infrastructure repository still compiles its own copy of the source |
 | `cjfs` | bash script (needs `jq` and `yq`) | One set of JuiceFS client settings for every volume: the shared gateway Deployment and every CSI mountPodPatch entry carry the required flags/options with no resource limits; documented exceptions are listed in environment variables. Moved in from `corbet-infra/cjfs` byte for byte | [`cjfs/`](cjfs/) (`bin/`, `tests/`) | the infrastructure repository fetches the released tarball by version and checksum (`lib/cjfs-pin.json`, when a caller exists); today no infra caller (`cjfs-check-options` is named nowhere in infra) |
 | `nixfs-zfs` | Rust command (std only) | Create-only convergence of ZFS datasets against a declared catalog, and a catalog generator for live pools (`converge`, `catalog`, `nodes`), driven by the shared `zfs-policy.json`. Moved in from `corbet-nix/nixfs-corbet-ch/tools/nixfs-zfs/` (plus `lib/zfs-policy.json`) | [`nixfs-zfs/`](nixfs-zfs/) (`src/`, `tests/`, `zfs-policy.json`) | the `czfs` release ships its static binary beside `czfs`; `corbet-nix/nixfs-corbet-ch` is to fetch that released binary from the next `czfs-v*` release |
+| `csrm` | Rust workspace: the library `csrm-ledger` and the command `csrm` | Storage resource management: collects how full each provider account is, projects it, and prints the eviction plan in a declared order (dry run only: it deletes nothing). `csrm-ledger` is the account ledger with one holder per account | [`csrm/`](csrm/) (`crates/`, `examples/`) | `corbet-nix/nixstorage` deploys a package the deploying repository hands it; `csrm-ledger` is a Cargo dependency of its users |
 | `sync` | bash scripts | Parameterized Syncthing pre-seed and verify helpers: a LAN-guarded first copy (`sync-preseed`, `rsync -a` at idle I/O, never deletes) and an equality proof (`sync-verify`: tree, content sample and mesh over the unix-socket REST API). No host, user or path is defaulted. Moved in from `corbet-infra/infra-corbet-ch` `tools/` with every machine-specific default removed | [`sync/`](sync/) (`bin/`, `tests/`) | used by hand on the machines that hold the folders; no release |
 
 ## History
 
-Every package was imported with its complete history from its former repository (`czfs`, `crfs`, `cswd`, `cjfs`, `cvgw`).
+Every package was imported with its complete history from its former repository (`czfs`, `crfs`, `cswd`, `cjfs`, `cvgw`, `csrm`).
 The original commits are in this repository; where the history held real addresses, a login name or dated internal notes, they
 were replaced in it, and the commits that held them, with all commits after them, have new hashes and signatures. One commit per
 package then moves the whole tree into the package's directory without changing a byte of content. Use
@@ -43,6 +44,7 @@ history they work as before; start `git bisect` with the old tip as the bad comm
 
 The old tags are carried with the package name in front (on the commits as they are now): `czfs-v0.1.0`,
 `cswd-v0.1.0`, `cswd-v0.2.0`.
+`csrm` came with its original commits and ids unchanged; it had no tag and no release.
 
 ## Checks and releases
 
@@ -58,11 +60,12 @@ are never edited by hand):
 | `cvgw` | `sh cvgw/tests/run.sh` (a stand-in for `versitygw`; needs `jq`) |
 | `cjfs` | `bash cjfs/tests/run.sh` (the fixtures and a deliberately drifting copy; needs `jq` and `yq`) |
 | `nixfs-zfs` | `cargo fmt`, `cargo test` and `cargo clippy` of the crate |
+| `csrm` | `cargo fmt`, `cargo clippy` and `cargo test` of the workspace; `cargo deny check advisories` of its lock file (never cached) |
 | `sync` | `bash sync/tests/run.sh` (stubbed `ip`, `ssh`, `rsync` and `curl`; offline) |
 
-`cswd`, `czfs` and `cjfs` have releases. They are built when dispatched, never on a commit:
+`cswd`, `czfs`, `cjfs` and `csrm` have releases. They are built when dispatched, never on a commit:
 `swfs-tool` as one static x86_64 Linux binary and the SeaweedFS archive with our patches, `czfs` as one
-static x86_64 Linux binary (with `nixfs-zfs` as a second static binary of the same release) and its `contrib/` tarball, `cjfs` as a tarball of the `cjfs-check-options` script with its licence files, each plus `SHA256SUMS`. A release is tagged `<program>-v<version>`, the version being the one in
+static x86_64 Linux binary (with `nixfs-zfs` as a second static binary of the same release) and its `contrib/` tarball, `cjfs` as a tarball of the `cjfs-check-options` script with its licence files, `csrm` as one static x86_64 Linux binary, each plus `SHA256SUMS`. A release is tagged `<program>-v<version>`, the version being the one in
 the program's `Cargo.toml` (`cswd/tools/swfs-tool/Cargo.toml`, `czfs/Cargo.toml`,
 `cjfs/package.json`). The collections
 are not published to a registry; they are installed from a git commit:

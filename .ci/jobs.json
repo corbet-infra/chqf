@@ -2,7 +2,7 @@
   "schema": 1,
   "generator": "ccid render v1",
   "tool_revision": "",
-  "manifest_sha256": "912aff30f4d7e90f1c85731dac4e9c0fbdd7818023f6b6d1ae3774d142639668",
+  "manifest_sha256": "1c47f5f969166abd045b0e2ab7e3f1d8df71ba821a79eb0e369df8f1eef43300",
   "jobs": {
     "verify": {
       "job": "verify",
@@ -18,6 +18,8 @@
         "cvgw",
         "nixfs-zfs-rust",
         "sync-tools",
+        "csrm-rust",
+        "csrm-advisories",
         "portable-paths"
       ],
       "workflow": "ci",
