@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! `reconcile-s3`: make the users and bucket owners of a VersityGW match a
 //! JSON list. This is the Rust replacement of `cvgw-reconcile`, meant as a
-//! container postStart hook, and it preserves that script's contract
-//! exactly: entries are independent, a failure is only logged, and the
-//! run always ends 0 unless its own invocation is broken (bad JSON,
-//! missing root credential, bad `CVGW_WAIT`), which ends 2 before any
-//! reconciliation. Credentials come from the environment variables named
-//! in the list, never from the file.
+//! container postStart hook. Entries are independent: a failure is logged
+//! and the next entry is tried. The run ends 1 if an entry failed or the
+//! admin endpoint never answered, and 2 before any reconciliation if its
+//! own invocation is broken (bad JSON, missing root credential, bad
+//! `CVGW_WAIT`). A hook that must not fail its pod ignores the status.
+//! Credentials come from the environment variables named in the list,
+//! never from the file.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
