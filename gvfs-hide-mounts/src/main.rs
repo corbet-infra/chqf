@@ -83,12 +83,28 @@ fn write_utab_atomic(lines: &[String]) {
     fs::rename(&tmp, UTAB).expect("rename utab tmp -> utab");
 }
 
+/// The table as it is, empty when there is none yet. `None` when it is there and
+/// cannot be read (as text): it is then left alone, because writing it back from
+/// nothing would drop every record of libmount's.
+fn read_utab(path: &str) -> Option<String> {
+    match fs::read_to_string(path) {
+        Ok(content) => Some(content),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+        Err(e) => {
+            eprintln!("gvfs-hide-mounts: {path} cannot be read, left as it is: {e}");
+            None
+        }
+    }
+}
+
 /// Ensure `target` (mounted from `source`) carries x-gvfs-hide. No-op if
 /// it already does. Appends the option to a real entry if one exists
 /// without it; otherwise fabricates a marked synthetic entry.
 fn tag(target: &str, source: &str) {
     let _lock = UtabLock::acquire();
-    let content = fs::read_to_string(UTAB).unwrap_or_default();
+    let Some(content) = read_utab(UTAB) else {
+        return;
+    };
     let needle = format!("TARGET={} ", target);
     let mut found = false;
     let mut changed = false;
@@ -159,7 +175,9 @@ fn sweep(types: &HashSet<String>) -> Vec<(String, String)> {
 fn prune() {
     let live = live_targets();
     let _lock = UtabLock::acquire();
-    let content = fs::read_to_string(UTAB).unwrap_or_default();
+    let Some(content) = read_utab(UTAB) else {
+        return;
+    };
     let mut changed = false;
     let mut out: Vec<String> = Vec::new();
 
@@ -244,6 +262,16 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_table_that_cannot_be_read_is_not_an_empty_table() {
+        let path = std::env::temp_dir().join(format!("gvfs-hide-utab-{}", std::process::id()));
+        let shown = path.to_str().unwrap();
+        assert_eq!(read_utab(shown), Some(String::new()));
+        fs::write(&path, b"SRC=a TARGET=/m\xff ROOT=/\n").unwrap();
+        assert_eq!(read_utab(shown), None);
+        fs::remove_file(&path).unwrap();
+    }
 
     #[test]
     fn field_reads_the_prefixed_token() {
