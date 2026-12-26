@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 import importlib.util
 import os
+import sys
+import tempfile
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("fw", os.path.join(os.path.dirname(__file__), "../../roles/seaweedfs_volume/files/swfs-filerwatch.py"))
 fw = importlib.util.module_from_spec(spec)
@@ -68,6 +71,40 @@ class FenceTest(unittest.TestCase):
     def test_started_fenced_from_flag_file(self):
         f = fw.Fence(7, fenced=True)
         self.assertEqual(run(f, [(t, 7) for t in range(0, 400, 10)]), [(300, "unfence")])
+
+
+class Done(Exception):
+    pass
+
+
+class CommandFailureTest(unittest.TestCase):
+    """The loop with real commands: a filer port nobody listens on, so the fence steps at once."""
+
+    def loop(self, d, stop, start, flag_before=False, me="a:1", other="127.0.0.1:1", passes=3):
+        flag = os.path.join(d, "flag")
+        if flag_before:
+            open(flag, "w").close()
+        argv = ["fw", "--filers", "%s,%s" % (me, other), "--self", me, "--fence-seconds", "0", "--unfence-seconds", "0", "--strikes", "1",
+                "--stop-cmd", stop, "--start-cmd", start, "--flag-file", flag]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(fw.time, "sleep", side_effect=[None] * (passes - 1) + [Done]), \
+                mock.patch.object(sys, "stderr"):
+            self.assertRaises(Done, fw.main)
+        return flag
+
+    def test_a_failed_stop_is_tried_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.loop(d, "echo x >> %s/stops; test -f %s/stops.never" % (d, d), "true")
+            with open(d + "/stops") as f:
+                self.assertEqual(len(f.readlines()), 3)
+
+    def test_a_failed_start_keeps_the_flag_and_is_tried_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            # the other filer answers, so the majority is there and the box unfences
+            with mock.patch.object(fw, "probe", return_value=True):
+                flag = self.loop(d, "true", "echo x >> %s/starts; false" % d, flag_before=True)
+            self.assertTrue(os.path.exists(flag))
+            with open(d + "/starts") as f:
+                self.assertGreater(len(f.readlines()), 1)
 
 
 class StrikesTest(unittest.TestCase):

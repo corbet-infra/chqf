@@ -101,6 +101,14 @@ def log(path, text):
             f.write(line)
 
 
+def command(event_log, cmd):
+    """Run a stop or start command; a failure is a line in the log."""
+    rc = subprocess.run(cmd, shell=True, check=False).returncode
+    if rc != 0:
+        log(event_log, "FAILED: rc=%d of: %s" % (rc, cmd))
+    return rc
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--filers", required=True, help="comma separated host:grpcport of ALL filers, this box included")
@@ -123,6 +131,7 @@ def main():
     masters = [x for x in a.masters.split(",") if x]
     fence = Fence(len(filers), a.fence_seconds, a.unfence_seconds, a.flap_window, a.max_unfence_seconds, fenced=(not a.observe and os.path.exists(a.flag_file)))
     strikes = Strikes(a.strikes)
+    stop_owed = False  # a stop or a start did not work: the services may still run although this box is fenced
     while True:
         now = time.monotonic()
         table = {f: (True if f == a.me else strikes.seen(f, probe(f))) for f in filers}
@@ -135,14 +144,21 @@ def main():
             log(a.event_log, "FENCE: %d of %d filers reachable (< %d) for %ds; stopping s3 + filer; table=%s masters=%s"
                 % (reachable, fence.total, fence.majority, a.fence_seconds, json.dumps(table), json.dumps({m: probe(m) for m in masters})))
             open(a.flag_file, "w").write(time.strftime("%Y-%m-%dT%H:%M:%S%z") + "\n")
-            subprocess.run(a.stop_cmd, shell=True, check=False)
+            stop_owed = command(a.event_log, a.stop_cmd) != 0
         elif action == "unfence":
             log(a.event_log, "UNFENCE: %d of %d filers reachable for %ds; starting filer + s3; table=%s" % (reachable, fence.total, fence.wait, json.dumps(table)))
-            subprocess.run(a.start_cmd, shell=True, check=False)
-            try:
-                os.unlink(a.flag_file)
-            except FileNotFoundError:
-                pass
+            if command(a.event_log, a.start_cmd) != 0:
+                # not started: the flag stays, so a restarted watcher still knows what it stopped, and the next pass tries again
+                fence.fenced = True
+                stop_owed = True
+            else:
+                stop_owed = False
+                try:
+                    os.unlink(a.flag_file)
+                except FileNotFoundError:
+                    pass
+        elif stop_owed and fence.fenced and reachable < fence.majority:
+            stop_owed = command(a.event_log, a.stop_cmd) != 0
         if a.status_file:
             tmp = a.status_file + ".tmp"
             with open(tmp, "w") as f:
