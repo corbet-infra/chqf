@@ -150,11 +150,29 @@ class WritePathTest(unittest.TestCase):
             return CS
         if commands == ["cluster.ps", "cluster.ps"]:
             return "* filers 7\n"
+        if commands == ["volume.list"]:
+            return "Topology volumeSizeLimit:8192 MB\n"
         return ""
 
     def test_healthy_round_is_green_and_clears_an_old_error(self):
         out = self._check(self._shell_ok, lambda *a, **k: (0.4, [], None, 0.3))
         self.assertEqual((out["filer_peers_not_answering"], out["topology_nodes"], out["writable_volumes"], out["cluster_error"]), (0, 7, 1729, None))
+
+    def test_a_volume_list_without_an_answer_is_a_failed_check_and_keeps_no_old_count(self):
+        def shell(weed, masters, commands, timeout=90):
+            return "" if commands == ["volume.list"] else self._shell_ok(weed, masters, commands)
+
+        sh.weed_shell, sh.lag_probe, orig = shell, lambda *a, **k: (0.4, [], None, 0.3), (sh.weed_shell, sh.lag_probe)
+        try:
+            state = sh.State()
+            state.set(ec_volumes_short=0, volumes_under_replicated=0)
+            sh.cluster_check(state, self._args(), "a", "s", "https://own", ["https://p0"])
+        finally:
+            sh.weed_shell, sh.lag_probe = orig
+        import json
+        out = json.loads(state.dump())
+        self.assertIn("volume.list", out["cluster_error"] or "")
+        self.assertEqual((out["ec_volumes_short"], out["volumes_under_replicated"]), (None, None))
 
     def test_leader_without_nodes_is_red_even_when_the_marker_got_through(self):
         # the 2026-11-12 state seen from the leader: 0 of 7 nodes, 0 writable volumes
@@ -590,7 +608,7 @@ class NoMarkerTest(unittest.TestCase):
 
         calls = []
         saved = {k: getattr(sh, k) for k in ("weed_shell", "parse_ec_short", "parse_filers", "parse_cluster_status", "lag_probe", "write_path_problems")}
-        sh.weed_shell = lambda *a, **k: ""
+        sh.weed_shell = lambda *a, **k: "Topology volumeSizeLimit:8192 MB"
         sh.parse_ec_short = lambda t: (0, [], 0)
         sh.parse_filers = lambda t: 7
         sh.parse_cluster_status = lambda t: (7, 3)

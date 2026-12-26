@@ -972,6 +972,8 @@ def cluster_check(state, a, access, secret, own, peers):
             vl = weed_shell(a.weed, a.masters, ["volume.list"])
             n_short, ids, n_ec = parse_ec_short(vl)
             limit_mb = parse_volume_size_limit_mb(vl)
+            if limit_mb is None:  # no topology line: the shell got no answer, and nothing counted in it would be a zero
+                raise RuntimeError("volume.list gave no topology")
             n_ro, n_ro_bad, _ro_ids = parse_readonly_volumes(vl, limit_mb)
             n_under, n_over, _u, _o = parse_replica_counts(vl)
             filers = None
@@ -991,7 +993,7 @@ def cluster_check(state, a, access, secret, own, peers):
                   cluster_checked=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
     except Exception as e:  # a check that cannot run counts as failed (a hung master makes the shell time out: exactly when the answer matters)
         why = "cluster check failed: " + repr(e)[:160]
-        state.set(cluster_error=repr(e)[:200], cluster_leader=-1, filer_lag_max_s=None, topology_nodes=None, writable_volumes=None, raft_peers=None, cluster_volumes_readonly=None, cluster_volumes_readonly_abnormal=None,
+        state.set(cluster_error=repr(e)[:200], cluster_leader=-1, filer_lag_max_s=None, **cluster_fields,
                   filer_peers_not_answering=max(1, len(peers)), filer_peers_missing=[why])
 
 
