@@ -71,4 +71,14 @@ assert subprocess.run([sys.executable, path, "--gate", "--fence-file", a.fence_f
 os.unlink(f"{tmp}/killed")
 until(lambda: os.path.exists(f"{tmp}/killed"), 8, "the re-admitted node wedges again and must be fenced again")
 assert w.backoff == 2.0, "the fence time must double after a quick re-wedge, got %s" % w.backoff
+# a kill that does not work is tried again while the fence stands
+tries = f"{tmp}/kill-tries"
+w.a.kill_cmd = f"sh -c 'echo x >> {tries}; exit 1'"
+w.a.min_fence = w.backoff = 60.0  # no re-admission during this part
+w.set_fence(True)
+open(active, "w").close()
+w.step()
+w.step()
+with open(tries) as f:
+    assert len(f.readlines()) == 2, "a fenced node that still runs must be killed again"
 print("hostwatch state machine OK")

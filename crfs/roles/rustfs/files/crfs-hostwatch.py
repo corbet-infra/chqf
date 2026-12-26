@@ -229,6 +229,8 @@ class Watch:
         else:
             s.tls_fail_since = None  # a stopped node is not 'failing for N seconds'
         if self.fenced:
+            if running:  # the kill did not work (or the node has not left yet): the fence holds only once it is gone
+                self.run_cmd(a.kill_cmd)
             # re-admit only after enough consecutive fast disk probes and the minimum fence time
             if s.disk_seq != self.seen_seq:  # a new probe completed: count it once
                 self.seen_seq = s.disk_seq
