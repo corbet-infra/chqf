@@ -19,4 +19,18 @@ CALLS="$tmp/calls" PATH="$tmp:$PATH" ROOT_ACCESS_KEY=r ROOT_SECRET_KEY=r CVGW_WA
   "$here/../bin/cvgw-reconcile" "$tmp/b.json" 2>"$tmp/err" || { echo "must end 0"; exit 1; }
 grep -q 'change-bucket-owner --bucket b2 --owner ok2' "$tmp/calls" || { echo "b2 not taken over"; exit 1; }
 ! grep -q 'bucket b1' "$tmp/calls" || { echo "b1 should stop at the user"; exit 1; }
+# a list that cannot be read is said to be that, not "done"
+echo '[{"bucket":' > "$tmp/broken.json"
+PATH="$tmp:$PATH" CALLS="$tmp/calls" ROOT_ACCESS_KEY=r ROOT_SECRET_KEY=r CVGW_WAIT=1 \
+  "$here/../bin/cvgw-reconcile" "$tmp/broken.json" 2>"$tmp/err2" || { echo "must end 0"; exit 1; }
+grep -q 'FAILED .*broken.json' "$tmp/err2" || grep -q 'no identity reconciled' "$tmp/err2" || { echo "a broken list was not reported"; exit 1; }
+# an entry that names nothing is a FAILED line, an empty list is none
+for case in 'misspelt:[{"bukket":"b1"}]:1' 'empty:[]:0'; do
+  name=${case%%:*}; rest=${case#*:}; want=${rest##*:}
+  printf '%s\n' "${rest%:*}" > "$tmp/$name.json"
+  PATH="$tmp:$PATH" CALLS="$tmp/calls" ROOT_ACCESS_KEY=r ROOT_SECRET_KEY=r CVGW_WAIT=1 \
+    "$here/../bin/cvgw-reconcile" "$tmp/$name.json" 2>"$tmp/err3" || { echo "must end 0"; exit 1; }
+  got=$(grep -c 'FAILED' "$tmp/err3" || true)
+  [ "$got" = "$want" ] || { echo "$name list: $got FAILED lines, want $want"; exit 1; }
+done
 echo "cvgw tests: ok"

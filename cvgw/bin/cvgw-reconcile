@@ -43,7 +43,13 @@ reconcile() {
     || return 1
 }
 
-jq -r '.[] | [.bucket, .access_env, .secret_env] | @tsv' "$list" | while IFS="$(printf '\t')" read -r bucket aenv senv; do
+if ! rows=$(jq -r '.[] | [.bucket, .access_env, .secret_env] | @tsv' "$list"); then
+  log "FAILED $list cannot be read as a bucket list; no identity reconciled"
+  exit 0
+fi
+
+# No entry, no line: printf would still hand the loop one empty one.
+[ -z "$rows" ] || printf '%s\n' "$rows" | while IFS="$(printf '\t')" read -r bucket aenv senv; do
   access=$(printenv "$aenv" 2>/dev/null || true)
   secret=$(printenv "$senv" 2>/dev/null || true)
   if [ -z "$access" ] || [ -z "$secret" ]; then log "FAILED $bucket: $aenv or $senv is not set"; continue; fi
