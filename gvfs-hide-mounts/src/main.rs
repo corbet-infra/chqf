@@ -1,4 +1,4 @@
-// Superseded by `czfs hide` (czfs/src/hide.rs): this program stays only until infra calls that.
+// Superseded by `czfs hide` (czfs/src/hide.rs): this program stays only until the configuration calls that.
 // gvfs-hide-mounts — tag every mount of a configured filesystem TYPE with
 // the `x-gvfs-hide` userspace mount option in /run/mount/utab, the exact
 // field GVfs's should_include() (monitor/udisks2/gvfsudisks2volumemonitor.c)

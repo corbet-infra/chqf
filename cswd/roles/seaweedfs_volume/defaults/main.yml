@@ -219,7 +219,7 @@ seaweed_cache_trim_high_mib: 0
 seaweed_cache_trim_low_mib: 850
 seaweed_cache_trim_min_age_s: 600
 
-# The pre-2026-11-04 EC maintenance units (only cld-2 still carries them): 491c15d1 (infra) moved the work to swfs-maint.sh / swfs-maint.timer on every box. They are stopped and disabled
+# The pre-2026-11-04 EC maintenance units (only cld-2 still carries them): 491c15d1 (of the configuration repository) moved the work to swfs-maint.sh / swfs-maint.timer on every box. They are stopped and disabled
 # first (tasks), then these exact files are removed.
 seaweed_retired_units:
   - swfs-ec-maint.timer

@@ -63,7 +63,7 @@ commands = [["python3", "-m", "unittest", "discover", "-s", "cswd/tests/unit"]]
 
 # --- gvfs-hide-mounts --------------------------------------------------------------------------------------------
 # The moved-in crate's fmt, test and clippy, in the czfs-rust form above. rustfmt.toml in the package
-# keeps the byte-for-byte source (moved from infra) fmt-clean, and Cargo.toml's [lints.clippy] allows
+# keeps the byte-for-byte source (moved from the configuration repository) fmt-clean, and Cargo.toml's [lints.clippy] allows
 # the two deliberate constructs clippy would otherwise flag under -D warnings.
 [checks.gvfs-hide-mounts-rust]
 kind = "commands"

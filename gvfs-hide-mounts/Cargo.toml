@@ -6,7 +6,7 @@ license = "MIT"
 description = "Tag every mount of a configured filesystem type x-gvfs-hide so it never shows as an ejectable Device in Thunar/Nautilus"
 repository = "https://git.corbet.ch/corbet-infra/chqf"
 
-# src/main.rs moved byte for byte from infra pkgs/gvfs-hide-mounts/ (which compiled it
+# src/main.rs moved byte for byte from the configuration repository pkgs/gvfs-hide-mounts/ (which compiled it
 # with a bare `rustc` and never ran clippy or rustfmt on it). The two lints below and
 # rustfmt.toml keep that file untouched while `cargo clippy -- -D warnings` and
 # `cargo fmt --check` pass: the OpenOptions call deliberately does not truncate (it

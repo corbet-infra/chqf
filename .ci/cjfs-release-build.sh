@@ -2,7 +2,7 @@
 # The files of a cjfs release, made by the release run (`cidr release build`; the tests ran on the commit):
 #   cjfs          a tarball of the cjfs-check-options script (bin/) with its licence files, entries sorted,
 #                 owned by 0:0, mtime fixed to the commit time, so two builds give equal bytes.
-#                 cjfs ships a script, not a binary: there is nothing to compile, and the consumer (infra, when it
+#                 cjfs ships a script, not a binary: there is nothing to compile, and the consumer (the configuration repository, when it
 #                 calls the checker) fetches the tarball by version and checksum like czfs's contrib tarball.
 # The version and the output directory come from the release run; promotion adds SHA256SUMS.
 set -euo pipefail

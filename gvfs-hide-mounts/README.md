@@ -1,6 +1,6 @@
 # gvfs-hide-mounts
 
-**Superseded by [`czfs hide`](../czfs/); it stays only until infra calls that.**
+**Superseded by [`czfs hide`](../czfs/); it stays only until the configuration calls that.**
 
 Tag every mount of a configured filesystem type with the `x-gvfs-hide`
 userspace mount option in `/run/mount/utab`, so it never shows as an
@@ -11,7 +11,7 @@ itself.
 
 `src/main.rs` carries the full design rationale (GVfs's `should_include()`
 default, real vs. synthetic utab records, the marker-tagged prune). It
-moved here from infra `pkgs/gvfs-hide-mounts/main.rs` (one line and one test
+moved here from the configuration repository's `pkgs/gvfs-hide-mounts/main.rs` (one line and one test
 added); the
 package-local `[lints.clippy]` in `Cargo.toml` and `rustfmt.toml` exist so
 that file passes this letter's `cargo clippy -- -D warnings` and
@@ -27,7 +27,7 @@ The process loops forever: an initial sweep, a 30-second background
 reconcile, and `findmnt --poll` reactions to mount/umount events. It
 expects `findmnt` (util-linux) on `PATH` at runtime.
 
-It has no release of its own (a product name has no hyphen); infra compiles its
+It has no release of its own (a product name has no hyphen); the configuration compiles its
 own copy of the source. `czfs hide` is released with `czfs`.
 
 Licensed under the MIT license (`LICENSE`).
