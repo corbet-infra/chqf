@@ -262,7 +262,8 @@ fn a_command_that_cannot_start_is_not_applied() {
 
     let missing = czfs::plan::CommandRunner;
     let action = czfs::plan::Action::tolerant(["/nonexistent/chown", "-h", "1:1", "/tank"]);
-    let error = czfs::plan::Runner::run(&missing, &action).expect_err("it cannot start");
+    let error =
+        common::gated(|| czfs::plan::Runner::run(&missing, &action)).expect_err("it cannot start");
     assert!(
         error.to_string().contains("could not be started"),
         "{error}"
@@ -277,7 +278,8 @@ fn a_zil_sample_without_its_programs_fails_with_the_reason() {
     let probe = dir.join("probe");
     std::fs::create_dir_all(&empty).expect("empty PATH dir");
     std::fs::create_dir_all(&probe).expect("probe dir");
-    let output = Command::new(env!("CARGO_BIN_EXE_czfs"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_czfs"));
+    command
         .args([
             "zil-sample",
             "collect",
@@ -295,9 +297,8 @@ fn a_zil_sample_without_its_programs_fails_with_the_reason() {
             "s",
         ])
         .args(["--journal-unit", "u", "--journal-match", "m"])
-        .env("PATH", &empty)
-        .output()
-        .expect("czfs runs");
+        .env("PATH", &empty);
+    let output = common::run_gated(|| {}, &mut command);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(output.stdout.is_empty(), "no sample is printed");

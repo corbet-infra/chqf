@@ -448,7 +448,14 @@ mod tests {
         std::fs::create_dir_all(&unit_dir).unwrap();
         std::fs::create_dir_all(&bin_dir).unwrap();
         let weed = bin_dir.join("weed");
-        std::fs::write(&weed, "#!/bin/sh\ncat >/dev/null\necho \"fake-weed $*\"\n").unwrap();
+        // Written through a child process, so that no fork of another test can hold it open for writing when it runs.
+        let written = std::process::Command::new("sh")
+            .args(["-c", r#"printf '%s' "$2" > "$1""#, "sh"])
+            .arg(&weed)
+            .arg("#!/bin/sh\ncat >/dev/null\necho \"fake-weed $*\"\n")
+            .status()
+            .expect("sh runs");
+        assert!(written.success(), "the script was not written");
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&weed, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(

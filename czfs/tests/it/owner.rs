@@ -429,7 +429,8 @@ fn a_tree_too_long_for_one_call_takes_several_that_all_start() {
     for action in chowns {
         let mut argv = action.argv.clone();
         argv[0] = "true".to_owned();
-        czfs::plan::Runner::run(&czfs::plan::CommandRunner, &czfs::plan::Action::new(argv))
+        let action = czfs::plan::Action::new(argv);
+        crate::common::gated(|| czfs::plan::Runner::run(&czfs::plan::CommandRunner, &action))
             .expect("the call fits the kernel's limit");
     }
 }

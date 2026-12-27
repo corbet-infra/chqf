@@ -81,6 +81,15 @@ pub fn write_and_run(path: &std::path::Path, script: &str, run: impl FnOnce()) {
     run();
 }
 
+/// Run `fork`, code that starts programs inside this process and writes no stub, under the lock: every start of a
+/// program from a test goes through this gate, or it may carry off a stub that another test is writing.
+pub fn gated<T>(fork: impl FnOnce() -> T) -> T {
+    let _gate = EXEC_GATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    fork()
+}
+
 /// Write the stubs with `write`, spawn `command` and release the lock at the fork; then wait for the command.
 pub fn run_gated(
     write: impl FnOnce(),

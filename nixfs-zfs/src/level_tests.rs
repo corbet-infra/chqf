@@ -232,6 +232,8 @@ fn a_declared_dataset_below_a_runtime_row_is_looked_up_by_name() {
     assert!(new.pools[0].unexpected.is_empty());
 }
 
+/// Writes the script through a child process: this process never holds it open for writing, so no other test that
+/// forks in the meantime can pass such a descriptor on and make the run of the script fail with "Text file busy".
 fn script(name: &str, body: &str) -> String {
     use std::os::unix::fs::PermissionsExt;
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -239,7 +241,13 @@ fn script(name: &str, body: &str) -> String {
         .join("level-tests");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    let written = std::process::Command::new("sh")
+        .args(["-c", r#"printf '%s' "$2" > "$1""#, "sh"])
+        .arg(&path)
+        .arg(format!("#!/bin/sh\n{body}\n"))
+        .status()
+        .expect("sh runs");
+    assert!(written.success(), "the script was not written");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     path.to_string_lossy().into_owned()
 }

@@ -450,8 +450,16 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     }
 
+    /// Writes the script through a child process: this process never holds it open for writing, so no other test that
+    /// forks in the meantime can pass such a descriptor on and make the run of the script fail with "Text file busy".
     fn write_script(path: &Path, body: &str) {
-        std::fs::write(path, body).expect("write stub");
+        let written = std::process::Command::new("sh")
+            .args(["-c", r#"printf '%s' "$2" > "$1""#, "sh"])
+            .arg(path)
+            .arg(body)
+            .status()
+            .expect("sh runs");
+        assert!(written.success(), "the script was not written");
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod stub");
     }
 
