@@ -163,8 +163,20 @@ commands = [["bash", ".ci/csrm-release-build.sh"]]
 # never cached: a cached check sees only its declared environment, and the release run hands over CIDR_RELEASE_*
 cache = false
 
+# The juicefs-corbet release is a FreeBSD 15.2 aarch64 package cross-built on Linux, built only when a release is dispatched.
+# The tag is juicefs-corbet-v<version>.
+[checks.juicefs-corbet-release-build]
+kind = "commands"
+commands = [["bash", ".ci/juicefs-corbet-release-build.sh"]]
+cache = false
+
 [runtime]
-tools = ["go", "uv", "jq", "yq", "cargo-deny"]   # nixpkgs attributes; jq and the Python yq for the cjfs test, cargo-deny for csrm
+tools = [
+  "go", "uv", "jq", "yq", "cargo-deny", # nixpkgs attributes; jq and the Python yq for the cjfs test, cargo-deny for csrm
+  "llvmPackages.clang-unwrapped", "llvmPackages.lld", "llvmPackages.llvm", # cross-build and inspect tools for juicefs-freebsd
+  "pkg", "curl", "gnutar", "gzip", "xz", "zstd",
+  "coreutils", "gnused", "gawk", "gnugrep", "findutils", "gnupatch",
+]
 
 [toolchain]
 

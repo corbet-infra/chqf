@@ -1,0 +1,1894 @@
+Reason: Add opt-in JFS_CACHE_IO_TIMEOUT (unset or 0 leaves behaviour unchanged) to abandon hanging cache directory calls in bounded goroutines (32 slots per directory, shared 256 MiB private read buffer budget), serve reads from object storage, take out directories still hung after 2x timeout, open guarded directories concurrently at mount, open a full staging directory to drain it, and never take out the staging directory.
+Licence: Apache-2.0, as the upstream project. Ours.
+
+diff --git a/docs/en/guide/cache.md b/docs/en/guide/cache.md
+index 98a0a18..3113f5f 100644
+--- a/docs/en/guide/cache.md
++++ b/docs/en/guide/cache.md
+@@ -289,3 +289,5 @@ When multiple cache directories are set, or multiple devices are used as cache d
+ Therefore, it is recommended that the available space of different cache directories/cache disks be consistent, otherwise it may cause the situation that the space of a certain cache directory cannot be fully utilized. For example, `--cache-dir` is `/data1:/data2`, where `/data1` has a free space of 1GiB, `/data2` has a free space of 2GiB, `--cache-size` is 3GiB, `--free-space-ratio` is 0.1. Because the cache write strategy is to write evenly, the maximum space allocated to each cache directory is `3GiB / 2 = 1.5GiB`, resulting in a maximum of 1.5GiB cache space in the `/data2` directory instead of `2GiB * 0.9 = 1.8GiB`.
+ 
+ When `--writeback` is enabled with multiple cache directories, `--staging-dir` restricts writeback staging blocks to one of the directories listed in `--cache-dir` (mounting fails otherwise). If the chosen staging directory is unavailable or fails, blocks are uploaded directly to object storage rather than staged in another directory. Staged blocks left in other directories from an earlier run without `--staging-dir` are still scanned, uploaded, and removed on startup. `umount --flush` waits for the staging directory only, so it does not wait for those older blocks; the next mount uploads them.
++
++A disk that is away may leave calls on it hanging instead of failing (for example NVMe over TCP while it reconnects). Set the environment variable `JFS_CACHE_IO_TIMEOUT` (for example `5s`; unset or `0` disables it) to give such a call up after that time: the block is read from object storage. If the call has still not returned after the same time again, the directory is taken out of the cache, and it is added back once it answers again. At most 32 calls per directory run or are held at a time. The staging directory is never taken out, and with `--writeback` but without `--staging-dir` no directory is, as any of them may hold staged blocks.
+diff --git a/pkg/chunk/cached_store.go b/pkg/chunk/cached_store.go
+index d202037..9695079 100644
+--- a/pkg/chunk/cached_store.go
++++ b/pkg/chunk/cached_store.go
+@@ -130,13 +130,9 @@ func (s *rSlice) ReadAt(ctx context.Context, page *Page, off int) (n int, err er
+ 	key := s.key(indx)
+ 	if s.store.conf.CacheEnabled() {
+ 		start := time.Now()
+-		r, err := s.store.bcache.load(key)
+-		if err == nil {
+-			n, err = r.ReadAt(p, int64(boff))
+-			if !s.store.conf.OSCache {
+-				dropOSCache(r)
+-			}
+-			_ = r.Close()
++		var opened bool
++		n, opened, err = s.store.bcache.read(key, p, boff, !s.store.conf.OSCache)
++		if opened {
+ 			if err == nil {
+ 				s.store.cacheHits.Add(1)
+ 				s.store.cacheHitBytes.Add(float64(n))
+@@ -444,8 +440,10 @@ func (s *wSlice) upload(indx int) {
+ 				if s.store.conf.UploadDelay == 0 && s.store.canUpload() {
+ 					select {
+ 					case s.store.currentUpload <- struct{}{}:
+-						defer func() { <-s.store.currentUpload }()
++						done := sync.OnceFunc(func() { <-s.store.currentUpload })
++						defer done()
+ 						if err = s.store.upload(ctx, key, block, nil); err == nil {
++							done() // before the cache housekeeping, which may take long
+ 							s.store.bcache.uploaded(key, blen)
+ 							if err := s.store.bcache.removeStage(key); err != nil {
+ 								logger.Warnf("failed to remove stage %s in upload", stagingPath)
+@@ -528,6 +526,8 @@ func (s *wSlice) Abort() {
+ type Config struct {
+ 	CacheDir               string
+ 	StagingDir             string
++	guard                  *ioGuard // set per cache folder by the cache manager
++	keep                   bool
+ 	CacheMode              os.FileMode
+ 	CacheSize              uint64
+ 	CacheItems             int64
+@@ -1072,9 +1072,9 @@ func parseObjOrigSize(key string) int {
+ 
+ func (store *cachedStore) uploadStagingFile(key string, stagingPath string) {
+ 	store.currentUpload <- struct{}{}
+-	defer func() {
+-		<-store.currentUpload
+-	}()
++	// given back before the cache housekeeping, which may take long
++	done := sync.OnceFunc(func() { <-store.currentUpload })
++	defer done()
+ 
+ 	store.pendingMutex.Lock()
+ 	item, ok := store.pendingKeys[key]
+@@ -1092,27 +1092,41 @@ func (store *cachedStore) uploadStagingFile(key string, stagingPath string) {
+ 	}
+ 
+ 	blen := parseObjOrigSize(key)
+-	f, err := openCacheFile(stagingPath, blen, store.conf.CacheChecksum)
+-	if err != nil {
+-		if store.isPendingValid(key) {
+-			logger.Errorf("Open staging file %s: %s", stagingPath, err)
+-		} else {
+-			logger.Debugf("Key %s is not needed, drop it", key)
++	block := NewOffPage(blen)
++	level := store.conf.CacheChecksum
++	var openErr, readErr error
++	var tier uint8
++	// a staged block on a folder that hangs stays pending; the uploader goes on
++	guard, takeOut := store.bcache.guardOf(stagingPath)
++	if !guard.run(func() {
++		f, err := openCacheFile(stagingPath, blen, level)
++		if err != nil {
++			openErr = err
++			return
+ 		}
++		if _, readErr = f.ReadAt(block.Data, 0); readErr == nil {
++			footer := &stageFooter{}
++			if ferr := footer.unmarshal(f); ferr != nil {
++				logger.Warnf("Parse stage footer of %s failed, upload with default tier: %s", stagingPath, ferr)
++			} else {
++				tier = footer.Tier
++			}
++		}
++		_ = f.Close()
++	}, block.Release, takeOut) {
++		logger.Warnf("Staging file %s is on a cache folder that does not answer, upload it later", stagingPath)
+ 		return
+ 	}
+-	block := NewOffPage(blen)
+-	_, err = f.ReadAt(block.Data, 0)
+-	tierID := uint8(0)
+-	if err == nil {
+-		footer := &stageFooter{}
+-		if ferr := footer.unmarshal(f); ferr != nil {
+-			logger.Warnf("Parse stage footer of %s failed, upload with default tier: %s", stagingPath, ferr)
++	if openErr != nil {
++		block.Release()
++		if store.isPendingValid(key) {
++			logger.Errorf("Open staging file %s: %s", stagingPath, openErr)
+ 		} else {
+-			tierID = footer.Tier
++			logger.Debugf("Key %s is not needed, drop it", key)
+ 		}
++		return
+ 	}
+-	_ = f.Close()
++	tierID, err := tier, readErr
+ 	if err != nil {
+ 		block.Release()
+ 		logger.Errorf("Read staging file %s: %s", stagingPath, err)
+@@ -1126,6 +1140,7 @@ func (store *cachedStore) uploadStagingFile(key string, stagingPath string) {
+ 	ctx := context.WithValue(context.Background(), object.TierKey{}, tierID)
+ 	store.stageBlockDelay.Add(time.Since(item.ts).Seconds())
+ 	if err = store.upload(ctx, key, block, nil); err == nil {
++		done()
+ 		if !store.isPendingValid(key) { // Delete leaked objects if it's already deleted by other goroutines
+ 			err := store.delete(key)
+ 			logger.Infof("Key %s is not needed, abandoned, err: %v", key, err)
+diff --git a/pkg/chunk/disk_cache.go b/pkg/chunk/disk_cache.go
+index 9d37e8a..8ea1edb 100644
+--- a/pkg/chunk/disk_cache.go
++++ b/pkg/chunk/disk_cache.go
+@@ -107,6 +107,10 @@ type cacheStore struct {
+ 
+ 	stopCh   chan struct{}
+ 	stopOnce sync.Once
++	closed   bool // flush is gone: nothing may stay in pending
++
++	guard *ioGuard // nil: calls are not bounded
++	keep  bool     // never taken out: it may hold staged blocks
+ 
+ 	// newBlockCooldown reduces the initial access time for newly cached staged blocks.
+ 	// This helps prevent a surge of writes from evicting active read blocks.
+@@ -145,6 +149,8 @@ func newCacheStore(m *cacheManagerMetrics, dir string, cacheSize, maxItems int64
+ 		opTs:                make(map[time.Duration]func() error),
+ 		stopCh:              make(chan struct{}),
+ 		stagedBlockCooldown: config.CacheExpire / 2,
++		guard:               config.guard,
++		keep:                config.keep,
+ 	}
+ 	c.stateLock = sync.Mutex{}
+ 	if config.Writeback {
+@@ -178,7 +184,7 @@ func newCacheStore(m *cacheManagerMetrics, dir string, cacheSize, maxItems int64
+ 
+ func (cache *cacheStore) setLimitByFreeRatio(usage DiskFreeRatio, freeRatio float32) {
+ 	sizeLimit := int64(float64(1-freeRatio) * float64(usage.spaceCap))
+-	if sizeLimit < cache.capacity {
++	if usage.spaceCap > 0 && sizeLimit < cache.capacity { // 0: not known, the folder did not answer
+ 		limit := cache.capacity
+ 		cache.capacity = sizeLimit
+ 		logger.Infof("Adjusted cache capacity based on freeratio: from %d to %d bytes", limit, cache.capacity)
+@@ -362,9 +368,15 @@ func (cache *cacheStore) writeFile(f *os.File, data []byte) error {
+ }
+ 
+ func (cache *cacheStore) closeFile(f *os.File) error {
+-	return cache.checkErr(func() error {
++	called := false
++	err := cache.checkErr(func() error {
++		called = true
+ 		return f.Close()
+ 	})
++	if !called { // the folder is down: the open file is still ours to close
++		_ = f.Close()
++	}
++	return err
+ }
+ 
+ func (cache *cacheStore) usedMemory() int64 {
+@@ -489,7 +501,16 @@ func (cache *cacheStore) refreshCacheKeys() {
+ 	}
+ }
+ 
+-func (cache *cacheStore) removeStageIfExists(key string) (bool, error) {
++func (cache *cacheStore) removeStageIfExists(key string) (removed bool, err error) {
++	var r bool
++	var e error
++	if !cache.guard.run(func() { r, e = cache.removeStageFile(key) }, nil, cache.takeOut) {
++		return false, errCacheHung
++	}
++	return r, e
++}
++
++func (cache *cacheStore) removeStageFile(key string) (bool, error) {
+ 	err := cache.removeFile(cache.stagePath(key))
+ 	if err == nil {
+ 		cache.m.stageBlocks.Sub(1)
+@@ -525,11 +546,14 @@ func (cache *cacheStore) hasKey(key string) bool {
+ }
+ 
+ func (cache *cacheStore) cache(key string, p *Page, force, dropCache bool) {
+-	if !cache.enabled() || !cache.available() {
++	if !cache.enabled() || !cache.available() || cache.guard.stuck() {
+ 		return
+ 	}
+ 	cache.Lock()
+ 	defer cache.Unlock()
++	if cache.closed {
++		return
++	}
+ 	if cache.rawFull && cache.keys.name() == EvictionNone {
+ 		logger.Debugf("Caching directory is full (%s), drop %s (%d bytes)", cache.dir, key, len(p.Data))
+ 		cache.m.cacheDrops.Add(1)
+@@ -553,6 +577,9 @@ func (cache *cacheStore) cache(key string, p *Page, force, dropCache bool) {
+ 			select {
+ 			case cache.pending <- pendingFile{key, p, dropCache}:
+ 				cache.Lock()
++				if cache.closed {
++					cache.dropPending()
++				}
+ 			case <-cache.stopCh:
+ 				cache.Lock()
+ 				delete(cache.pages, key)
+@@ -581,10 +608,14 @@ type DiskFreeRatio struct {
+ // caller should not hold cache lock
+ func (cache *cacheStore) curFreeRatio() DiskFreeRatio {
+ 	var total, free, files, ffree uint64
+-	_ = cache.checkErr(func() error {
+-		total, free, files, ffree = getDiskUsage(cache.dir)
+-		return nil
+-	})
++	if !cache.guard.run(func() {
++		_ = cache.checkErr(func() error {
++			total, free, files, ffree = getDiskUsage(cache.dir)
++			return nil
++		})
++	}, nil, cache.takeOut) {
++		return DiskFreeRatio{br: 1, fr: 1} // unknown: do not evict or refuse for it
++	}
+ 	usage := DiskFreeRatio{
+ 		spaceCap: total,
+ 		inodeCap: files,
+@@ -745,14 +776,16 @@ func (cache *cacheStore) remove(key string, staging bool) {
+ 	cache.Unlock()
+ 
+ 	if path != "" {
+-		if err := cache.removeFile(path); err != nil && !os.IsNotExist(err) {
+-			logger.Warnf("remove %s failed: %s", path, err)
+-		}
+-		if staging {
+-			if err := cache.removeStage(key); err != nil && !os.IsNotExist(err) {
+-				logger.Warnf("remove stage %s failed: %s", cache.stagePath(key), err)
++		cache.guard.run(func() {
++			if err := cache.removeFile(path); err != nil && !os.IsNotExist(err) {
++				logger.Warnf("remove %s failed: %s", path, err)
+ 			}
+-		}
++			if staging {
++				if _, err := cache.removeStageFile(key); err != nil {
++					logger.Warnf("remove stage %s failed: %s", cache.stagePath(key), err)
++				}
++			}
++		}, nil, cache.takeOut)
+ 	}
+ }
+ 
+@@ -798,16 +831,22 @@ func (cache *cacheStore) exist(key string) (bool, error) {
+ 		return false, errNotCached
+ 	}
+ 	cache.Unlock()
+-	var err error
+-	err = cache.checkErr(func() error {
+-		_, err = os.Stat(cache.cachePath(key))
+-		if err != nil && !os.IsNotExist(err) {
+-			logger.Warnf("Stat %s failed: %s", cache.cachePath(key), err)
+-		}
+-		return err
+-	})
++	var serr error
++	ran := cache.guard.run(func() {
++		serr = cache.checkErr(func() error {
++			_, err := os.Stat(cache.cachePath(key))
++			if err != nil && !os.IsNotExist(err) {
++				logger.Warnf("Stat %s failed: %s", cache.cachePath(key), err)
++			}
++			return err
++		})
++	}, nil, cache.takeOut)
+ 
+ 	cache.Lock()
++	if !ran {
++		return false, errCacheHung
++	}
++	err := serr
+ 	if err == nil {
+ 		return true, nil
+ 	} else if it := cache.keys.remove(k, false); it != nil {
+@@ -859,36 +898,60 @@ func (cache *cacheStore) flush() {
+ 	for {
+ 		select {
+ 		case <-cache.stopCh:
+-			for {
+-				select {
+-				case w := <-cache.pending:
+-					cache.Lock()
+-					delete(cache.pages, w.key)
+-					atomic.AddInt64(&cache.totalPages, -int64(cap(w.page.Data)))
+-					cache.Unlock()
+-					w.page.Release()
+-				default:
+-					return
+-				}
+-			}
+-		case w := <-cache.pending:
+-			path := cache.cachePath(w.key)
+-			if cache.enabled() && cache.flushPage(path, w.page.Data, w.dropCache, 0) == nil {
+-				cache.add(w.key, int32(len(w.page.Data)), uint32(time.Now().Unix()))
+-			}
+ 			cache.Lock()
+-			_, ok := cache.pages[w.key]
++			cache.closed = true
++			cache.dropPending()
++			cache.Unlock()
++			return
++		case w := <-cache.pending:
++			cache.flushPending(w)
++		}
++	}
++}
++
++// locked
++func (cache *cacheStore) dropPending() {
++	for {
++		select {
++		case w := <-cache.pending:
+ 			delete(cache.pages, w.key)
+ 			atomic.AddInt64(&cache.totalPages, -int64(cap(w.page.Data)))
+-			cache.Unlock()
+ 			w.page.Release()
+-			if !ok {
+-				cache.remove(w.key, false)
+-			}
++		default:
++			return
+ 		}
+ 	}
+ }
+ 
++func (cache *cacheStore) flushPending(w pendingFile) {
++	// the page stays until the write is over, also if nobody waits for it any more
++	done := func() {
++		cache.Lock()
++		_, ok := cache.pages[w.key]
++		delete(cache.pages, w.key)
++		atomic.AddInt64(&cache.totalPages, -int64(cap(w.page.Data)))
++		cache.Unlock()
++		w.page.Release()
++		if !ok {
++			cache.remove(w.key, false)
++		}
++	}
++	// Only the write is timed: add may evict many files, each timed by itself.
++	var wrote bool
++	finish := func() {
++		if wrote {
++			cache.add(w.key, int32(len(w.page.Data)), uint32(time.Now().Unix()))
++		}
++		done()
++	}
++	if cache.guard.run(func() {
++		path := cache.cachePath(w.key)
++		wrote = cache.enabled() && cache.flushPage(path, w.page.Data, w.dropCache, 0) == nil
++	}, finish, cache.takeOut) {
++		finish()
++	}
++}
++
+ func (cache *cacheStore) add(key string, size int32, atime uint32) {
+ 	if size == 0 {
+ 		logger.Warnf("Cache add %s with size 0, atime %d", key, atime) // should not happen
+@@ -924,6 +987,9 @@ func (cache *cacheStore) stage(key string, data []byte, tierID uint8) (string, e
+ 	if stageFull {
+ 		return stagingPath, errStageFull
+ 	}
++	if cache.guard.stuck() {
++		return stagingPath, errCacheHung
++	}
+ 	if cache.maxStageWrite != 0 && stagingBlocks.Load() > int64(cache.maxStageWrite) {
+ 		return stagingPath, errStageConcurrency
+ 	}
+@@ -999,6 +1065,7 @@ func (cache *cacheStore) cleanupFull() {
+ 	}
+ 
+ 	var todel []cacheKey
++	var items []cacheItem
+ 	var freed int64
+ 	var now = uint32(time.Now().Unix())
+ 
+@@ -1006,6 +1073,7 @@ func (cache *cacheStore) cleanupFull() {
+ 		freed += int64(item.size + 4096)
+ 		cache.used -= int64(item.size + 4096)
+ 		todel = append(todel, k)
++		items = append(items, item)
+ 
+ 		logger.Debugf("remove %s from cache, age: %ds", k, now-item.atime)
+ 		cache.m.cacheEvicts.Add(1)
+@@ -1018,13 +1086,26 @@ func (cache *cacheStore) cleanupFull() {
+ 		logger.Debugf("cleanup cache (%s) using %s eviction: %d blocks (%s), freed %d blocks (%s)", cache.dir, cache.keys.name(), cache.keys.len(), humanize.IBytes(uint64(cache.used)), len(todel), humanize.IBytes(uint64(freed)))
+ 	}
+ 	cache.Unlock()
+-	for _, k := range todel {
++	left := len(todel) // from here on not removed
++	for i, k := range todel {
+ 		if !cache.available() {
+ 			break
+ 		}
+-		_ = cache.removeFile(cache.cachePath(cache.getPathFromKey(k)))
++		path := cache.cachePath(cache.getPathFromKey(k))
++		if !cache.guard.run(func() { _ = cache.removeFile(path) }, nil, cache.takeOut) {
++			left = i
++			break
++		}
+ 	}
+ 	cache.Lock()
++	// Count again what was given up. The one still running may yet succeed: a
++	// read that then finds no file drops its entry.
++	for i := left; i < len(todel); i++ {
++		if cache.keys.get(todel[i]) == nil {
++			cache.keys.add(todel[i], items[i])
++			cache.used += int64(items[i].size + 4096)
++		}
++	}
+ }
+ 
+ func (cache *cacheStore) uploadStaging() {
+@@ -1092,6 +1173,9 @@ func (cache *cacheStore) scanCached(fast bool) {
+ 	lastSnap := cache.keys.reset()
+ 	cache.scanned = false
+ 	cache.Unlock()
++	if h := scanHook.Load(); h != nil {
++		(*h)()
++	}
+ 
+ 	var start = time.Now()
+ 	var oneMinAgo = start.Add(-time.Minute)
+@@ -1153,6 +1237,8 @@ func (cache *cacheStore) scanCached(fast bool) {
+ 	cache.Unlock()
+ }
+ 
++var scanHook atomic.Pointer[func()] // tests only: makes a scan slow
++
+ var pathReg, _ = regexp.Compile(`^chunks/((\d+)|([0-9a-fA-F]{2}))/\d+/\d+_\d+_\d+$`)
+ 
+ func (cache *cacheStore) scanStaging() {
+@@ -1217,6 +1303,7 @@ type cacheDirSlot struct {
+ 	normDir string      // normalizeCacheDir(dir)
+ 	store   *cacheStore // nil when missing/removed
+ 	probing bool        // true while a probe goroutine is running
++	guard   *ioGuard    // bounds calls on dir; nil if off or for the staging folder
+ }
+ 
+ type cacheManager struct {
+@@ -1300,6 +1387,20 @@ func probeCacheDir(dir string) error {
+ 	return os.Remove(name)
+ }
+ 
++// probe tells whether a folder can be used. A full one that holds staged blocks
++// can: they have to be uploaded for space to come back, and nothing new is
++// staged while it is full.
++func (m *cacheManager) probe(dir string) error {
++	err := m.probeFn(dir)
++	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
++		if fi, serr := os.Stat(filepath.Join(dir, stagingDir)); serr == nil && fi.IsDir() {
++			logger.Warnf("cache dir `%s` is full (%s), opening it to upload its staged blocks", dir, err)
++			return nil
++		}
++	}
++	return err
++}
++
+ func legacyKeyHash(s string) uint32 {
+ 	hash := fnv.New32()
+ 	_, _ = hash.Write([]byte(s))
+@@ -1349,6 +1450,8 @@ type CacheManager interface {
+ 	cache(key string, p *Page, force, dropCache bool)
+ 	remove(key string, staging bool)
+ 	load(key string) (ReadCloser, error)
++	read(key string, p []byte, off int, dropOS bool) (int, bool, error)
++	guardOf(path string) (*ioGuard, func())
+ 	exist(key string) (string, bool)
+ 	uploaded(key string, size int)
+ 	stage(key string, data []byte, tierID uint8) (string, error)
+@@ -1431,38 +1534,94 @@ func newCacheManager(config *Config, reg prometheus.Registerer, uploader func(ke
+ 	}
+ 
+ 	for i, d := range dirs {
+-		dirPath := d + string(filepath.Separator)
+-		m.slots[i] = &cacheDirSlot{
+-			dir:     dirPath,
++		slot := &cacheDirSlot{
++			dir:     d + string(filepath.Separator),
+ 			normDir: normalizeCacheDir(d),
+ 		}
+-		if cfg.AutoCreate {
+-			if err := mkdirCacheDir(d, cfg.CacheMode); err != nil {
+-				logger.Warnf("create cache dir %s: %s", d, err)
+-			}
+-		}
+-		if fi, err := os.Stat(d); err != nil || !fi.IsDir() {
+-			logger.Warnf("cache dir `%s` is missing at startup, will retry", dirPath)
+-			continue
++		if m.stagingDir == "" || slot.normDir != m.stagingDir {
++			slot.guard = newIOGuard()
+ 		}
+-		if err := m.probeFn(dirPath); err != nil {
+-			logger.Warnf("cache dir `%s` is unavailable at startup (%s), will retry", dirPath, err)
++		m.slots[i] = slot
++	}
++	// Guarded folders open side by side: several that hang take one timeout
++	// together, not one each, which would use up the time a mount has.
++	opened := make([]*cacheStore, len(dirs))
++	var wg sync.WaitGroup
++	for i, slot := range m.slots {
++		i, slot := i, slot
++		if slot.guard == nil {
++			opened[i] = m.openStore(slot)
+ 			continue
+ 		}
+-		storeCfg := m.config
+-		store := newCacheStore(metrics, dirPath, dirCacheSize, dirCacheItems, pendingPages, &storeCfg, uploader)
+-		if store.id != "" && store.available() {
++		slot.probing = true // until it is open, or given up and over
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			var store *cacheStore
++			late := func() {
++				stopCacheStore(store)
++				m.Lock()
++				slot.probing = false
++				m.Unlock()
++			}
++			// a folder that hangs now must not hang the mount: leave it to the recover loop
++			if !slot.guard.run(func() { store = m.openStore(slot) }, late, nil) {
++				logger.Warnf("cache dir `%s` does not answer at startup, will retry", slot.dir)
++				return
++			}
++			slot.probing = false
++			opened[i] = store
++		}()
++	}
++	wg.Wait()
++	for i, store := range opened {
++		if store != nil {
+ 			m.addStoreLocked(i, store)
+-		} else {
+-			stopCacheStore(store)
+-			logger.Warnf("cache dir `%s` failed to initialize at startup, will retry", dirPath)
+ 		}
+ 	}
++	if cacheIOTimeout > 0 && cfg.Writeback && m.stagingDir == "" {
++		logger.Warnf("JFS_CACHE_IO_TIMEOUT with --writeback but without --staging-dir: no cache dir is taken out, any may hold staged blocks. Set --staging-dir.")
++	}
+ 	go m.cleanup()
+ 	go m.recoverLoop()
+ 	return m
+ }
+ 
++// openStore makes the store of a folder at startup, nil if it cannot be used.
++func (m *cacheManager) openStore(slot *cacheDirSlot) *cacheStore {
++	if m.config.AutoCreate {
++		if err := mkdirCacheDir(slot.dir, m.config.CacheMode); err != nil {
++			logger.Warnf("create cache dir %s: %s", slot.dir, err)
++		}
++	}
++	if fi, err := os.Stat(slot.dir); err != nil || !fi.IsDir() {
++		logger.Warnf("cache dir `%s` is missing at startup, will retry", slot.dir)
++		return nil
++	}
++	if err := m.probe(slot.dir); err != nil {
++		logger.Warnf("cache dir `%s` is unavailable at startup (%s), will retry", slot.dir, err)
++		return nil
++	}
++	if slot.guard.stuck() { // given up meanwhile: the recover loop opens it
++		return nil
++	}
++	store := m.newStore(slot)
++	if store.id != "" && store.available() {
++		return store
++	}
++	stopCacheStore(store)
++	logger.Warnf("cache dir `%s` failed to initialize at startup, will retry", slot.dir)
++	return nil
++}
++
++func (m *cacheManager) newStore(slot *cacheDirSlot) *cacheStore {
++	cfg := m.config
++	cfg.guard = slot.guard
++	// with writeback and no staging folder any folder can hold staged blocks
++	cfg.keep = cfg.Writeback && m.stagingDir == ""
++	return newCacheStore(m.metrics, slot.dir, m.dirCacheSize, m.dirCacheItems, m.pendingPages, &cfg, m.uploader)
++}
++
+ func stopCacheStore(s *cacheStore) {
+ 	if s == nil {
+ 		return
+@@ -1560,7 +1719,7 @@ func (m *cacheManager) probeMissingDirs() {
+ 	m.Lock()
+ 	defer m.Unlock()
+ 	for i, slot := range m.slots {
+-		if slot.store != nil || slot.probing {
++		if slot.store != nil || slot.probing || slot.guard.stuck() {
+ 			continue
+ 		}
+ 		slot.probing = true
+@@ -1569,7 +1728,7 @@ func (m *cacheManager) probeMissingDirs() {
+ }
+ 
+ func (m *cacheManager) probeAndRecover(idx int, slot *cacheDirSlot) {
+-	if err := m.probeFn(slot.dir); err != nil {
++	if err := m.probe(slot.dir); err != nil {
+ 		m.Lock()
+ 		slot.probing = false
+ 		m.Unlock()
+@@ -1582,8 +1741,7 @@ func (m *cacheManager) probeAndRecover(idx int, slot *cacheDirSlot) {
+ 		m.Unlock()
+ 		return
+ 	}
+-	cfg := m.config
+-	store := newCacheStore(m.metrics, slot.dir, m.dirCacheSize, m.dirCacheItems, m.pendingPages, &cfg, m.uploader)
++	store := m.newStore(slot)
+ 
+ 	m.Lock()
+ 	slot.probing = false
+diff --git a/pkg/chunk/disk_cache_state.go b/pkg/chunk/disk_cache_state.go
+index 143f3a6..bafcaed 100644
+--- a/pkg/chunk/disk_cache_state.go
++++ b/pkg/chunk/disk_cache_state.go
+@@ -133,7 +133,9 @@ func (dc *normalDC) state() int { return dcNormal }
+ 
+ func (dc *normalDC) init(cs *cacheStore) {
+ 	dc.baseDC.init(cs)
+-	_ = os.RemoveAll(dc.cache.cachePath(probeDir))
++	path := cs.cachePath(probeDir)
++	// The caller holds stateLock, which a hanging folder must not keep.
++	go cs.guard.run(func() { _ = os.RemoveAll(path) }, nil, cs.takeOut)
+ }
+ 
+ func (dc *normalDC) tick() {
+@@ -233,13 +235,10 @@ func (dc *unstableDC) probe() {
+ 
+ func (dc *unstableDC) doProbe(key string, page *Page) {
+ 	dc.cache.cache(key, page, true, false)
+-	reader, err := dc.cache.load(key)
+-	if err != nil {
++	var buf [3]byte
++	if _, opened, _ := dc.cache.read(key, buf[:], 0, false); !opened {
+ 		return
+ 	}
+-	defer reader.Close()
+-	var buf [3]byte
+-	_, _ = reader.ReadAt(buf[:], 0)
+ 	dc.cache.remove(key, false)
+ }
+ 
+@@ -289,6 +288,15 @@ func (cache *cacheStore) event(eventType int) {
+ }
+ 
+ func getEnvs() {
++	if v := os.Getenv("JFS_CACHE_IO_TIMEOUT"); v != "" {
++		dur, err := time.ParseDuration(v)
++		if err != nil {
++			logger.Errorf("parse JFS_CACHE_IO_TIMEOUT error: %v", err)
++		} else {
++			cacheIOTimeout = dur
++		}
++		logger.Infof("set cacheIOTimeout to %v", cacheIOTimeout)
++	}
+ 	if os.Getenv("JFS_MAX_IO_DURATION") != "" {
+ 		dur, err := time.ParseDuration(os.Getenv("JFS_MAX_IO_DURATION"))
+ 		if err != nil {
+diff --git a/pkg/chunk/disk_cache_test.go b/pkg/chunk/disk_cache_test.go
+index c5cebef..72c7139 100644
+--- a/pkg/chunk/disk_cache_test.go
++++ b/pkg/chunk/disk_cache_test.go
+@@ -1349,6 +1349,9 @@ func TestStagingDirFailingDirectUpload(t *testing.T) {
+ 	m2 := cs2.bcache.(*cacheManager)
+ 	defer m2.stop()
+ 
++	m2.stagingStore.Lock()
++	m2.stagingStore.freeRatio = 3 // full, however empty the test file system is
++	m2.stagingStore.Unlock()
+ 	require.Eventually(t, func() bool {
+ 		m2.stagingStore.Lock()
+ 		full := m2.stagingStore.stageFull
+diff --git a/pkg/chunk/disk_guard.go b/pkg/chunk/disk_guard.go
+new file mode 100644
+index 0000000..6265247
+--- /dev/null
++++ b/pkg/chunk/disk_guard.go
+@@ -0,0 +1,296 @@
++/*
++ * JuiceFS, Copyright 2026 Juicedata, Inc.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package chunk
++
++import (
++	"errors"
++	"strings"
++	"sync/atomic"
++	"time"
++
++	"github.com/juicedata/juicefs/pkg/utils"
++)
++
++// A disk that is away can leave a system call hanging in the kernel instead of
++// failing it (e.g. NVMe over TCP while it reconnects). With JFS_CACHE_IO_TIMEOUT
++// set, calls on a cache folder run in their own goroutine and the caller gives up
++// after that time. 0 (default) keeps every call in the caller's goroutine.
++var cacheIOTimeout time.Duration
++
++// maxCacheIO bounds the calls in flight on one folder, and so what a hanging
++// folder can hold: a goroutine, a thread and up to one block of memory per call
++// (128 MiB per folder with 4 MiB blocks). More calls wait for their turn.
++const maxCacheIO = 32
++
++var errCacheHung = errors.New("cache folder does not answer")
++
++// Guarded reads go into buffers of their own, which a hanging folder keeps until
++// the kernel returns. All folders share this budget for them; beyond it a read
++// goes to the object storage at once. The buffers do not count as write buffer
++// (utils.Alloc0): held ones would slow down or stop all writes.
++var maxReadBuffers int64 = 256 << 20
++
++var readBuffers atomic.Int64
++
++// readBuffer returns size bytes and the func that gives them back, nil if the
++// budget is used up.
++func readBuffer(size int) ([]byte, func()) {
++	n := int64(1) << utils.PowerOf2(size) // what the pool really hands out
++	if readBuffers.Add(n) > maxReadBuffers {
++		readBuffers.Add(-n)
++		return nil, nil
++	}
++	b := utils.Alloc0(size)
++	return b, func() {
++		utils.Free0(b)
++		readBuffers.Add(-n)
++	}
++}
++
++// ioGuard belongs to one folder and outlives the cacheStores opened on it.
++type ioGuard struct {
++	timeout time.Duration
++	hook    atomic.Pointer[func()] // tests only: runs before the call, to make it hang
++
++	slots chan struct{} // given back when a call returns, not when its caller gives up
++	hung  atomic.Int32  // calls given up that have not returned yet
++}
++
++func newIOGuard() *ioGuard {
++	if cacheIOTimeout <= 0 {
++		return nil
++	}
++	return &ioGuard{timeout: cacheIOTimeout, slots: make(chan struct{}, maxCacheIO)}
++}
++
++// stuck reports whether a call on this folder was given up and still hangs.
++func (g *ioGuard) stuck() bool {
++	return g != nil && g.hung.Load() > 0
++}
++
++// run calls f and returns true once it has returned. It returns false if f was
++// not called or did not return in time: the caller must then not touch anything f
++// writes to. In that case drop (may be nil) runs when f is over, or at once if f
++// was never called, so whatever f uses is released by it and not by the caller.
++// onHang (may be nil) is called when a call that was given up has still not
++// returned after another timeout: one slow call does not condemn a folder.
++func (g *ioGuard) run(f, drop, onHang func()) bool {
++	if g == nil {
++		f()
++		return true
++	}
++	refuse := func() bool {
++		if drop != nil {
++			drop()
++		}
++		return false
++	}
++	if g.stuck() {
++		return refuse()
++	}
++	timer := time.NewTimer(g.timeout)
++	defer timer.Stop()
++	select {
++	case g.slots <- struct{}{}:
++	case <-timer.C:
++		return refuse()
++	}
++	if g.stuck() {
++		<-g.slots
++		return refuse()
++	}
++	// waiting for the slot does not count against the call
++	timer.Stop()
++	timer = time.NewTimer(g.timeout)
++	defer timer.Stop()
++	const running, returned, givenUp, over = 0, 1, 2, 3
++	var state atomic.Int32
++	done := make(chan struct{})
++	go func() {
++		if h := g.hook.Load(); h != nil {
++			(*h)()
++		}
++		f()
++		<-g.slots
++		if state.CompareAndSwap(running, returned) {
++			close(done)
++			return
++		}
++		state.Store(over)
++		g.hung.Add(-1)
++		if drop != nil {
++			drop()
++		}
++	}()
++	select {
++	case <-done:
++		return true
++	case <-timer.C:
++	}
++	g.hung.Add(1) // before the state, so that f cannot count down first
++	if !state.CompareAndSwap(running, givenUp) {
++		g.hung.Add(-1)
++		<-done
++		return true
++	}
++	if onHang != nil {
++		time.AfterFunc(g.timeout, func() {
++			if state.Load() == givenUp {
++				onHang()
++			}
++		})
++	}
++	return false
++}
++
++// takeOut removes a folder that does not answer. The manager drops the store and
++// its recover loop opens a new one once the folder answers again.
++func (cache *cacheStore) takeOut() {
++	if cache.keep {
++		return
++	}
++	cache.stateLock.Lock()
++	defer cache.stateLock.Unlock()
++	if cache.state == nil || cache.state.state() == dcDown {
++		return
++	}
++	logger.Errorf("cache dir %s did not answer within %s, taking it out", cache.dir, 2*cache.guard.timeout)
++	cache.state.stop()
++	cache.state = newDCState(dcDown, cache)
++}
++
++// read is load, ReadAt and Close in one step. opened tells whether the block was
++// opened: an error then means the cached copy is bad.
++func (cache *cacheStore) read(key string, p []byte, off int, dropOS bool) (n int, opened bool, err error) {
++	if cache.guard == nil {
++		r, err := cache.load(key)
++		return readClose(r, err, p, off, dropOS)
++	}
++	// answer from memory where possible, without a goroutine
++	cache.Lock()
++	page, pending := cache.pages[key]
++	if pending {
++		page.Acquire()
++	}
++	unknown := !pending && cache.scanned && cache.keys.get(cache.getCacheKey(key)) == nil
++	cache.Unlock()
++	if pending {
++		defer page.Release()
++		return readClose(NewPageReader(page), nil, p, off, false)
++	}
++	if unknown {
++		return 0, false, errNotCached
++	}
++	// a call that is given up may still write its buffer later: never pass p down
++	// With checksum mode extend the file is read in whole checksum blocks: do
++	// that here, or cacheFile allocates the wider range itself, as write buffer.
++	from, to := off, off+len(p)
++	if size := parseObjOrigSize(key); cache.checksum == CsExtend && to <= size {
++		from = from / csBlock * csBlock
++		to = min((to+csBlock-1)/csBlock*csBlock, size)
++	}
++	// The buffer is taken once the call has its slot: calls waiting for one must
++	// not use up the budget of the other folders.
++	var own []byte
++	var release func()
++	var got int
++	var ok bool
++	var rerr error
++	if !cache.guard.run(func() {
++		if own, release = readBuffer(to - from); own == nil {
++			return
++		}
++		r, err := cache.load(key)
++		got, ok, rerr = readClose(r, err, own, from, dropOS)
++	}, func() {
++		if release != nil {
++			release()
++		}
++	}, cache.takeOut) || own == nil {
++		return 0, false, errCacheHung
++	}
++	got = copy(p, own[min(off-from, got):got])
++	release()
++	return got, ok, rerr
++}
++
++func readClose(r ReadCloser, err error, p []byte, off int, dropOS bool) (int, bool, error) {
++	if err != nil {
++		return 0, false, err
++	}
++	n, err := r.ReadAt(p, int64(off))
++	if dropOS {
++		dropOSCache(r)
++	}
++	_ = r.Close()
++	return n, true, err
++}
++
++func (m *cacheManager) read(key string, p []byte, off int, dropOS bool) (int, bool, error) {
++	store := m.getStore(key)
++	if store == nil {
++		return 0, false, errors.New("no available cache dir")
++	}
++	n, opened, err := store.read(key, p, off, dropOS)
++	if opened || err == nil {
++		return n, opened, err
++	}
++	// same fallbacks as load
++	if staging := m.getStagingStore(); staging != nil && staging != store && staging.mayHave(key) {
++		if sn, sopened, serr := staging.read(key, p, off, dropOS); sopened {
++			return sn, sopened, serr
++		}
++	}
++	if err == errNotCached {
++		if legacy := m.getStoreLegacy(key); legacy != store && legacy != nil {
++			return legacy.read(key, p, off, dropOS)
++		}
++	}
++	return n, opened, err
++}
++
++// mayHave reports whether the block can be in this folder: until the first scan
++// is over, the index does not know all of them.
++func (cache *cacheStore) mayHave(key string) bool {
++	// all under one lock: a scan that ends in between must not hide the block
++	cache.Lock()
++	defer cache.Unlock()
++	if _, pending := cache.pages[key]; pending {
++		return true
++	}
++	return cache.keys.get(cache.getCacheKey(key)) != nil || !cache.scanned && cache.scanInterval >= 0
++}
++
++// guardOf returns the guard of the folder that holds path and what takes that
++// folder out, nils if there is none.
++func (m *cacheManager) guardOf(path string) (*ioGuard, func()) {
++	m.Lock()
++	defer m.Unlock()
++	for _, slot := range m.slots {
++		if strings.HasPrefix(path, slot.dir) {
++			return slot.guard, func() {
++				m.Lock()
++				s := slot.store
++				m.Unlock()
++				if s != nil {
++					s.takeOut()
++				}
++			}
++		}
++	}
++	return nil, nil
++}
+diff --git a/pkg/chunk/disk_guard_test.go b/pkg/chunk/disk_guard_test.go
+new file mode 100644
+index 0000000..6a70d0d
+--- /dev/null
++++ b/pkg/chunk/disk_guard_test.go
+@@ -0,0 +1,872 @@
++//go:build !windows
++
++package chunk
++
++import (
++	"bytes"
++	"context"
++	"io"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"syscall"
++	"testing"
++	"time"
++
++	"github.com/juicedata/juicefs/pkg/object"
++	"github.com/juicedata/juicefs/pkg/utils"
++	"github.com/prometheus/client_golang/prometheus/testutil"
++	"github.com/stretchr/testify/require"
++)
++
++// long enough that no healthy call on a busy test machine takes this long
++const hangLimit = time.Second
++
++// hang makes every guarded call of g wait until the returned func is called.
++func hang(g *ioGuard) func() {
++	release := make(chan struct{})
++	wait := func() { <-release }
++	g.hook.Store(&wait)
++	var once sync.Once
++	return func() {
++		once.Do(func() {
++			g.hook.Store(nil)
++			close(release)
++		})
++	}
++}
++
++func setHangEnv(t *testing.T) {
++	oldLimit, oldInterval := cacheIOTimeout, cacheRecoverInterval
++	cacheIOTimeout, cacheRecoverInterval = hangLimit, 50*time.Millisecond
++	t.Cleanup(func() { cacheIOTimeout, cacheRecoverInterval = oldLimit, oldInterval })
++}
++
++// newHangStore is a store with folders d0 (staging if writeback), d1 and d2.
++func newHangStore(t *testing.T, writeback bool) (*cachedStore, *cacheManager, object.ObjectStorage) {
++	setHangEnv(t)
++	mem, err := object.CreateStorage("mem", "", "", "", "")
++	require.NoError(t, err)
++	conf := defaultConf
++	conf.CacheDir = strings.Join([]string{t.TempDir(), t.TempDir(), t.TempDir()}, string(os.PathListSeparator))
++	conf.FreeSpace = 0.0001
++	conf.CacheScanInterval = -1
++	conf.Prefetch = 0
++	if writeback {
++		conf.Writeback = true
++		conf.WritebackThresholdSize = conf.BlockSize + 1
++		conf.MaxUpload = 2
++		conf.StagingDir = strings.Split(conf.CacheDir, string(os.PathListSeparator))[0]
++	}
++	store := NewCachedStore(mem, conf, nil).(*cachedStore)
++	m := store.bcache.(*cacheManager)
++	t.Cleanup(m.stop)
++	return store, m, mem
++}
++
++func writeBlock(t *testing.T, store *cachedStore, id uint64, data []byte) string {
++	w := store.NewWriter(id, 0)
++	_, err := w.WriteAt(data, 0)
++	require.NoError(t, err)
++	require.NoError(t, w.Finish(len(data)))
++	return sliceForRead(id, len(data), store).key(0)
++}
++
++// cachedOn writes blocks until one is cached in the folder of a non-staging store.
++func cachedOn(t *testing.T, store *cachedStore, m *cacheManager, data []byte) (uint64, string, *cacheStore) {
++	for id := uint64(1); id < 200; id++ {
++		key := sliceForRead(id, len(data), store).key(0)
++		s := m.getStore(key)
++		if s.guard == nil {
++			continue
++		}
++		// straight into the storage: the plain upload path has a race of its own
++		require.NoError(t, store.storage.Put(context.Background(), key, bytes.NewReader(data)))
++		page := NewPage(data)
++		s.cache(key, page, true, false)
++		page.Release()
++		require.Eventually(t, func() bool {
++			_, err := os.Stat(s.cachePath(key))
++			return err == nil && s.usedMemory() == 0
++		}, 3*time.Second, 10*time.Millisecond)
++		return id, key, s
++	}
++	t.Fatal("no block for a guarded folder")
++	return 0, "", nil
++}
++
++func readBlock(t *testing.T, store *cachedStore, id uint64, size int) ([]byte, time.Duration) {
++	page := NewOffPage(size)
++	defer page.Release()
++	start := time.Now()
++	n, err := store.NewReader(id, size).ReadAt(context.Background(), page, 0)
++	require.NoError(t, err)
++	return append([]byte(nil), page.Data[:n]...), time.Since(start)
++}
++
++func TestHangGuard(t *testing.T) {
++	setHangEnv(t)
++	g := newIOGuard()
++	release := hang(g)
++	defer release()
++	var ran, dropped, hangs atomic.Int32
++	var wg sync.WaitGroup
++	start := time.Now()
++	for i := 0; i < 4*maxCacheIO; i++ {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			ok := g.run(func() { ran.Add(1) }, func() { dropped.Add(1) }, func() { hangs.Add(1) })
++			require.False(t, ok)
++		}()
++	}
++	wg.Wait()
++	require.Less(t, time.Since(start), 10*hangLimit)
++	require.EqualValues(t, maxCacheIO, g.hung.Load(), "calls held by the folder are bounded")
++	require.EqualValues(t, 3*maxCacheIO, dropped.Load(), "refused calls are dropped at once")
++
++	// a folder that hangs is refused without waiting
++	start = time.Now()
++	require.False(t, g.run(func() { t.Error("must not be called") }, nil, nil))
++	require.Less(t, time.Since(start), hangLimit)
++
++	release()
++	require.Eventually(t, func() bool { return !g.stuck() && dropped.Load() == 4*maxCacheIO }, 3*time.Second, 10*time.Millisecond)
++	require.EqualValues(t, maxCacheIO, ran.Load())
++	require.True(t, g.run(func() {}, nil, nil))
++}
++
++func TestHangReadFallsBackAndFolderReturns(t *testing.T) {
++	store, m, _ := newHangStore(t, false)
++	data := bytes.Repeat([]byte("jfs!"), 32<<10)
++	id, key, s := cachedOn(t, store, m, data)
++	release := hang(s.guard)
++	defer release()
++
++	// The caller's buffer must not be written after ReadAt returned (-race sees
++	// that too). Half a block: the whole block then stays in a page of its own.
++	page := NewOffPage(len(data) / 2)
++	start := time.Now()
++	n, err := store.NewReader(id, len(data)).ReadAt(context.Background(), page, 0)
++	require.NoError(t, err)
++	require.Equal(t, data[:len(page.Data)], page.Data[:n])
++	require.GreaterOrEqual(t, time.Since(start), hangLimit)
++	require.Less(t, time.Since(start), 5*hangLimit)
++	for i := range page.Data {
++		page.Data[i] = 0
++	}
++
++	require.Eventually(t, func() bool { return m.length() == 2 }, 3*time.Second, 10*time.Millisecond, "taken out")
++	got, took := readBlock(t, store, id, len(data))
++	require.Equal(t, data, got)
++	require.Less(t, took, hangLimit, "no waiting once the folder is out")
++	time.Sleep(4 * cacheRecoverInterval)
++	require.Equal(t, 2, m.length(), "not taken back while a call still hangs")
++
++	release()
++	require.Eventually(t, func() bool { return m.length() == 3 }, 3*time.Second, 10*time.Millisecond, "taken back")
++	require.Equal(t, make([]byte, len(data)/2), page.Data)
++	page.Release()
++	back := m.getStore(key)
++	require.Equal(t, s.dir, back.dir)
++	buf := make([]byte, len(data))
++	n, opened, err := m.read(key, buf, 0, false)
++	require.True(t, opened)
++	require.NoError(t, err)
++	require.Equal(t, data, buf[:n])
++}
++
++// A real system call that hangs: opening a FIFO waits for a writer.
++func TestHangOpenOfFIFO(t *testing.T) {
++	store, m, _ := newHangStore(t, false)
++	data := bytes.Repeat([]byte("fifo"), 1024)
++	id, key, s := cachedOn(t, store, m, data)
++	path := s.cachePath(key)
++	require.NoError(t, os.Remove(path))
++	require.NoError(t, syscall.Mkfifo(path, 0o600))
++
++	got, took := readBlock(t, store, id, len(data))
++	require.Equal(t, data, got)
++	require.GreaterOrEqual(t, took, hangLimit)
++	require.Less(t, took, 5*hangLimit)
++	require.True(t, s.guard.stuck())
++	w, err := os.OpenFile(path, os.O_WRONLY, 0) // lets the open return
++	require.NoError(t, err)
++	require.NoError(t, w.Close())
++	require.Eventually(t, func() bool { return !s.guard.stuck() }, 3*time.Second, 10*time.Millisecond)
++}
++
++func TestHangExistRemoveAndWriteDoNotHoldCallers(t *testing.T) {
++	for _, op := range []string{"exist", "remove", "removeStage", "cache", "statfs"} {
++		t.Run(op, func(t *testing.T) {
++			store, m, _ := newHangStore(t, false)
++			data := bytes.Repeat([]byte("x"), 64<<10)
++			_, key, s := cachedOn(t, store, m, data)
++			release := hang(s.guard)
++			defer release()
++			start := time.Now()
++			switch op {
++			case "exist":
++				_, ok := m.exist(key)
++				require.False(t, ok)
++			case "remove":
++				m.remove(key, false)
++			case "removeStage":
++				require.ErrorIs(t, m.removeStage(key), errCacheHung)
++			case "cache":
++				// more blocks than the queue holds, forced: none may block for good
++				for i := 0; i < cap(s.pending)+20; i++ {
++					page := NewPage(data)
++					s.cache(key+strings.Repeat("y", i+1), page, true, false)
++					page.Release()
++				}
++			case "statfs":
++				require.Equal(t, DiskFreeRatio{br: 1, fr: 1}, s.curFreeRatio())
++			}
++			require.Less(t, time.Since(start), 10*hangLimit)
++			s.Lock() // no lock is held by the hanging call
++			s.Unlock()
++			release()
++			require.Eventually(t, func() bool { return !s.guard.stuck() && s.usedMemory() == 0 }, 5*time.Second, 10*time.Millisecond)
++		})
++	}
++}
++
++func TestHangRemoveStageIfExists(t *testing.T) {
++	store, m, _ := newHangStore(t, false)
++	_, key, s := cachedOn(t, store, m, []byte("data"))
++	release := hang(s.guard)
++	defer release()
++	_, err := s.removeStageIfExists(key)
++	require.ErrorIs(t, err, errCacheHung)
++}
++
++// A hanging read folder must not block a write nor lose or delay a staged block.
++func TestHangReadDoesNotTouchWriteback(t *testing.T) {
++	store, m, mem := newHangStore(t, true)
++	data := bytes.Repeat([]byte("wb"), 64<<10)
++	id, _, s := cachedOn(t, store, m, data)
++	require.NotEqual(t, m.stagingStore, s)
++	require.Nil(t, m.stagingStore.guard)
++	release := hang(s.guard)
++	defer release()
++
++	var wg sync.WaitGroup
++	stop := make(chan struct{})
++	wg.Add(1)
++	go func() { // reads hitting the hanging folder all the time
++		defer wg.Done()
++		for {
++			select {
++			case <-stop:
++				return
++			default:
++			}
++			got, _ := readBlock(t, store, id, len(data))
++			require.Equal(t, data, got)
++		}
++	}()
++	var keys []string
++	var slowest time.Duration
++	for i := uint64(1000); i < 1100; i++ {
++		start := time.Now()
++		keys = append(keys, writeBlock(t, store, i, data))
++		slowest = max(slowest, time.Since(start))
++	}
++	require.Less(t, slowest, hangLimit, "a write waited for the hanging folder")
++	require.EqualValues(t, 100*len(data), testutil.ToFloat64(m.metrics.stageWriteBytes), "every block was staged")
++	require.Eventually(t, func() bool {
++		for _, key := range keys {
++			if _, err := mem.Head(context.Background(), key); err != nil {
++				return false
++			}
++		}
++		left, _ := filepath.Glob(filepath.Join(m.stagingStore.dir, stagingDir, "chunks", "*", "*", "*"))
++		return len(left) == 0
++	}, 5*time.Second, 20*time.Millisecond, "every block uploaded and its staged copy removed")
++	close(stop)
++	wg.Wait()
++	t.Logf("slowest of %d writes: %s", len(keys), slowest)
++	require.True(t, s.guard.stuck(), "the folder hung all the time")
++}
++
++func TestHangAtStartup(t *testing.T) {
++	setHangEnv(t)
++	dirs := []string{t.TempDir(), t.TempDir(), t.TempDir()}
++	release := make(chan struct{})
++	probe := cacheDirProbe
++	t.Cleanup(func() { cacheDirProbe = probe })
++	var held atomic.Int32
++	cacheDirProbe = func(dir string) error {
++		if strings.HasPrefix(dir, dirs[1]) || strings.HasPrefix(dir, dirs[2]) {
++			held.Add(1)
++			<-release
++		}
++		return probeCacheDir(dir)
++	}
++	conf := defaultConf
++	conf.CacheDir = strings.Join(dirs, string(os.PathListSeparator))
++	conf.CacheScanInterval = -1
++	start := time.Now()
++	m := newCacheManager(&conf, nil, nil).(*cacheManager)
++	t.Cleanup(m.stop)
++	require.Less(t, time.Since(start), 2*hangLimit, "two hanging folders must share one deadline")
++	require.Equal(t, 1, m.length())
++	time.Sleep(4 * cacheRecoverInterval)
++	require.EqualValues(t, 2, held.Load(), "one probe per folder, however long it hangs")
++	close(release)
++	require.Eventually(t, func() bool { return m.length() == 3 }, 3*time.Second, 10*time.Millisecond)
++}
++
++// A staged block that is not uploaded yet must be readable while the staging
++// folder is still being scanned after a remount.
++func TestHangStagedReadWhileScanning(t *testing.T) {
++	for _, limit := range []time.Duration{0, hangLimit} {
++		t.Run(limit.String(), func(t *testing.T) {
++			old := cacheIOTimeout
++			cacheIOTimeout = limit
++			defer func() { cacheIOTimeout = old }()
++			mem, err := object.CreateStorage("mem", "", "", "", "")
++			require.NoError(t, err)
++			dirs := []string{t.TempDir(), t.TempDir(), t.TempDir()}
++			conf := defaultConf
++			conf.CacheDir = strings.Join(dirs, string(os.PathListSeparator))
++			conf.StagingDir = dirs[0]
++			conf.FreeSpace = 0.0001
++			conf.Prefetch = 0
++			conf.Writeback = true
++			conf.WritebackThresholdSize = conf.BlockSize + 1
++			conf.UploadDelay = time.Hour
++			conf.MaxUpload = 2
++
++			first := NewCachedStore(mem, conf, nil).(*cachedStore)
++			m := first.bcache.(*cacheManager)
++			data := bytes.Repeat([]byte("stg!"), 16<<10)
++			var id uint64
++			var key string
++			for id = 1; id < 200; id++ {
++				key = sliceForRead(id, len(data), first).key(0)
++				if m.getStore(key) != m.getStagingStore() {
++					break
++				}
++			}
++			writeBlock(t, first, id, data)
++			m.stop()
++			_, err = mem.Head(context.Background(), key)
++			require.Error(t, err, "not uploaded")
++
++			release := make(chan struct{})
++			slow := func() { <-release }
++			scanHook.Store(&slow)
++			store := NewCachedStore(mem, conf, nil).(*cachedStore)
++			m2 := store.bcache.(*cacheManager)
++			defer func() {
++				scanHook.Store(nil)
++				close(release)
++				m2.stop()
++			}()
++			require.False(t, m2.getStagingStore().isScanned())
++			got, _ := readBlock(t, store, id, len(data))
++			require.Equal(t, data, got)
++		})
++	}
++}
++
++// The same during a periodic scan, which starts from an empty index.
++func TestHangStagedReadDuringRescan(t *testing.T) {
++	mem, err := object.CreateStorage("mem", "", "", "", "")
++	require.NoError(t, err)
++	dirs := []string{t.TempDir(), t.TempDir(), t.TempDir()}
++	conf := defaultConf
++	conf.CacheDir = strings.Join(dirs, string(os.PathListSeparator))
++	conf.StagingDir = dirs[0]
++	conf.FreeSpace = 0.0001
++	conf.Prefetch = 0
++	conf.CacheScanInterval = 100 * time.Millisecond
++	conf.Writeback = true
++	conf.WritebackThresholdSize = conf.BlockSize + 1
++	conf.UploadDelay = time.Hour
++	conf.MaxUpload = 2
++	store := NewCachedStore(mem, conf, nil).(*cachedStore)
++	m := store.bcache.(*cacheManager)
++	data := bytes.Repeat([]byte("stg!"), 16<<10)
++	var id uint64
++	for id = 1; id < 200; id++ {
++		if m.getStore(sliceForRead(id, len(data), store).key(0)) != m.getStagingStore() {
++			break
++		}
++	}
++	writeBlock(t, store, id, data)
++	staging := m.getStagingStore()
++	require.Eventually(t, staging.isScanned, time.Second, time.Millisecond)
++
++	release := make(chan struct{})
++	slow := func() { <-release }
++	scanHook.Store(&slow)
++	defer func() {
++		scanHook.Store(nil)
++		close(release)
++		m.stop()
++	}()
++	require.Eventually(t, func() bool { return !staging.isScanned() }, time.Second, time.Millisecond, "rescan")
++	got, _ := readBlock(t, store, id, len(data))
++	require.Equal(t, data, got)
++}
++
++// A full folder evicts on every write. Many slow removals together take longer
++// than the limit, but the folder is healthy and must stay.
++func TestHangFullFolderStays(t *testing.T) {
++	setHangEnv(t)
++	mem, err := object.CreateStorage("mem", "", "", "", "")
++	require.NoError(t, err)
++	const blocks, size = 200, 4 << 10
++	conf := defaultConf
++	conf.CacheDir = t.TempDir()
++	conf.CacheSize = blocks * (size + 4096)
++	conf.FreeSpace = 0.0001
++	conf.CacheScanInterval = -1
++	conf.Prefetch = 0
++	store := NewCachedStore(mem, conf, nil).(*cachedStore)
++	m := store.bcache.(*cacheManager)
++	defer m.stop()
++	s := m.activeStores()[0]
++	add := func(id uint64) {
++		page := NewPage(make([]byte, size))
++		s.cache(sliceForRead(id, size, store).key(0), page, true, false)
++		page.Release()
++	}
++	for i := uint64(1); i <= blocks; i++ {
++		add(i)
++	}
++	require.Eventually(t, func() bool { return s.usedMemory() == 0 }, 10*time.Second, 10*time.Millisecond)
++
++	var calls atomic.Int32
++	slow := func() { calls.Add(1); time.Sleep(hangLimit / 7) }
++	s.guard.hook.Store(&slow)
++	defer s.guard.hook.Store(nil)
++	evicted := testutil.ToFloat64(m.metrics.cacheEvicts)
++	for i := uint64(blocks + 1); i <= blocks+12; i++ {
++		add(i)
++	}
++	require.Eventually(t, func() bool { return s.usedMemory() == 0 }, 60*time.Second, 50*time.Millisecond)
++	n := testutil.ToFloat64(m.metrics.cacheEvicts) - evicted
++	t.Logf("%v blocks evicted in %d timed calls", n, calls.Load())
++	require.Greater(t, n, float64(7), "a batch longer than the limit")
++	require.Equal(t, 1, m.length())
++	require.True(t, s.available())
++	require.Eventually(t, func() bool {
++		files, _ := filepath.Glob(filepath.Join(s.dir, cacheDir, "chunks", "*", "*", "*"))
++		s.Lock()
++		defer s.Unlock()
++		return len(files) == s.keys.len() && len(files) <= blocks
++	}, 10*time.Second, 50*time.Millisecond, "no file left behind")
++}
++
++func TestHangSlowCallKeepsFolder(t *testing.T) {
++	setHangEnv(t)
++	g := newIOGuard()
++	var hangs atomic.Int32
++	onHang := func() { hangs.Add(1) }
++	require.False(t, g.run(func() { time.Sleep(hangLimit * 3 / 2) }, nil, onHang), "the caller goes on")
++	require.Eventually(t, func() bool { return !g.stuck() }, 3*hangLimit, 10*time.Millisecond)
++	time.Sleep(hangLimit)
++	require.Zero(t, hangs.Load(), "back before the second look")
++
++	release := make(chan struct{})
++	defer close(release)
++	require.False(t, g.run(func() { <-release }, nil, onHang))
++	require.Zero(t, hangs.Load())
++	require.Eventually(t, func() bool { return hangs.Load() == 1 }, 3*hangLimit, 10*time.Millisecond)
++}
++
++func TestHangSlotWaitIsNotCallTime(t *testing.T) {
++	setHangEnv(t)
++	g := newIOGuard()
++	var wg sync.WaitGroup
++	for i := 0; i < maxCacheIO; i++ {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			g.run(func() { time.Sleep(hangLimit * 3 / 4) }, nil, nil)
++		}()
++	}
++	require.Eventually(t, func() bool { return len(g.slots) == maxCacheIO }, hangLimit/2, time.Millisecond)
++	require.True(t, g.run(func() { time.Sleep(hangLimit / 2) }, nil, nil))
++	wg.Wait()
++}
++
++// The first call to hang on a folder may be the upload of a block left there.
++func TestHangUploadTakesFolderOut(t *testing.T) {
++	store, m, _ := newHangStore(t, true)
++	data := bytes.Repeat([]byte("old!"), 1024)
++	_, key, s := cachedOn(t, store, m, data)
++	release := hang(s.guard)
++	defer release()
++	path := s.stagePath(key)
++	store.pendingMutex.Lock()
++	store.pendingKeys[key] = &pendingItem{key: key, fpath: path, ts: time.Now()}
++	store.pendingMutex.Unlock()
++	store.uploadStagingFile(key, path)
++	require.Eventually(t, func() bool { return m.length() == 2 }, 3*hangLimit, 10*time.Millisecond)
++}
++
++func TestHangStoppedStoreKeepsNoPages(t *testing.T) {
++	store, m, _ := newHangStore(t, false)
++	_, _, s := cachedOn(t, store, m, []byte("data"))
++	s.stop()
++	require.Eventually(t, func() bool { s.Lock(); defer s.Unlock(); return s.closed }, hangLimit, time.Millisecond)
++	for _, force := range []bool{false, true} {
++		page := NewPage([]byte("late"))
++		s.cache(sliceForRead(999, 4, store).key(0), page, force, false)
++		page.Release()
++	}
++	require.Zero(t, s.usedMemory())
++	require.Zero(t, len(s.pending))
++}
++
++// Reads held by a hanging folder have a budget of their own: they do not count as
++// write buffer, and past the budget a read goes to the object storage at once.
++func TestHangReadBudget(t *testing.T) {
++	store, m, _ := newHangStore(t, false)
++	data := bytes.Repeat([]byte("jfs!"), 32<<10)
++	id, key, s := cachedOn(t, store, m, data)
++	old := maxReadBuffers
++	maxReadBuffers = 2 * int64(len(data))
++	defer func() { maxReadBuffers = old }()
++	path := s.cachePath(key)
++	require.NoError(t, os.Remove(path))
++	require.NoError(t, syscall.Mkfifo(path, 0o600))
++	release := func() { // lets the open calls return
++		w, err := os.OpenFile(path, os.O_WRONLY, 0)
++		require.NoError(t, err)
++		require.NoError(t, w.Close())
++	}
++	before := utils.AllocMemory()
++	var wg sync.WaitGroup
++	for i := 0; i < 8; i++ {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			_, opened, err := s.read(key, make([]byte, len(data)), 0, false)
++			require.False(t, opened)
++			require.ErrorIs(t, err, errCacheHung)
++		}()
++	}
++	require.Eventually(t, func() bool { return readBuffers.Load() == maxReadBuffers }, hangLimit/2, time.Millisecond)
++	require.Equal(t, before, utils.AllocMemory())
++	start := time.Now()
++	got, _ := readBlock(t, store, id, len(data))
++	require.Equal(t, data, got)
++	require.Less(t, time.Since(start), hangLimit, "waited although the budget was used up")
++	wg.Wait()
++	require.Equal(t, maxReadBuffers, readBuffers.Load(), "held until the folder lets go")
++	release()
++	require.Eventually(t, func() bool { return readBuffers.Load() == 0 }, 3*time.Second, 10*time.Millisecond)
++}
++
++// A full staging disk must still open: only uploading its blocks frees space.
++func TestFullStagingDirIsDrained(t *testing.T) {
++	mem, err := object.CreateStorage("mem", "", "", "", "")
++	require.NoError(t, err)
++	conf := defaultConf
++	conf.CacheDir = t.TempDir()
++	conf.StagingDir = conf.CacheDir
++	conf.FreeSpace = 0.0001
++	conf.CacheScanInterval = -1
++	conf.Writeback = true
++	conf.WritebackThresholdSize = conf.BlockSize + 1
++	conf.UploadDelay = time.Hour
++	conf.MaxUpload = 2
++	first := NewCachedStore(mem, conf, nil).(*cachedStore)
++	key := writeBlock(t, first, 1, []byte("staged before the disk got full"))
++	first.bcache.(*cacheManager).stop()
++
++	probe := cacheDirProbe
++	t.Cleanup(func() { cacheDirProbe = probe })
++	cacheDirProbe = func(dir string) error {
++		return &os.PathError{Op: "open", Path: dir, Err: syscall.ENOSPC}
++	}
++	conf.UploadDelay = 0
++	store := NewCachedStore(mem, conf, nil).(*cachedStore)
++	t.Cleanup(store.bcache.(*cacheManager).stop)
++	require.Eventually(t, func() bool {
++		_, err := mem.Head(context.Background(), key)
++		return err == nil
++	}, 5*time.Second, 20*time.Millisecond, "staged block not uploaded")
++}
++
++func TestClosedEvenIfFolderIsDown(t *testing.T) {
++	store, m, _ := newHangStore(t, false)
++	_ = store
++	s := m.activeStores()[0]
++	f, err := os.Create(filepath.Join(t.TempDir(), "f"))
++	require.NoError(t, err)
++	stopCacheStore(s)
++	require.ErrorIs(t, s.closeFile(f), errCacheDown)
++	_, err = f.Write([]byte("x"))
++	require.ErrorIs(t, err, os.ErrClosed)
++}
++
++// gatedPut holds uploads until open is closed.
++type gatedPut struct {
++	object.ObjectStorage
++	entered, open chan struct{}
++}
++
++func (g *gatedPut) Put(ctx context.Context, key string, in io.Reader, getters ...object.AttrGetter) error {
++	g.entered <- struct{}{}
++	<-g.open
++	return g.ObjectStorage.Put(ctx, key, in, getters...)
++}
++
++func TestUploadSlotFreeDuringHousekeeping(t *testing.T) {
++	for _, delay := range []time.Duration{0, time.Millisecond} { // at once, or from the queue
++		t.Run(delay.String(), func(t *testing.T) {
++			mem, err := object.CreateStorage("mem", "", "", "", "")
++			require.NoError(t, err)
++			gate := &gatedPut{mem, make(chan struct{}, 1), make(chan struct{})}
++			conf := defaultConf
++			conf.CacheDir = t.TempDir()
++			conf.FreeSpace = 0.0001
++			conf.CacheScanInterval = -1
++			conf.Writeback = true
++			conf.WritebackThresholdSize = conf.BlockSize + 1
++			conf.UploadDelay = delay
++			conf.MaxUpload = 1
++			store := NewCachedStore(gate, conf, nil).(*cachedStore)
++			m := store.bcache.(*cacheManager)
++			t.Cleanup(m.stop)
++			key := writeBlock(t, store, 1, []byte("block"))
++			select {
++			case <-gate.entered:
++			case <-time.After(5 * time.Second):
++				t.Fatal("not uploaded")
++			}
++			// the housekeeping after the upload needs the folder's lock: keep it
++			s := m.getStore(key)
++			s.Lock()
++			defer s.Unlock()
++			close(gate.open)
++			require.Eventually(t, func() bool { return len(store.currentUpload) == 0 }, time.Second, time.Millisecond)
++		})
++	}
++}
++
++// With checksum mode extend an unaligned read covers more than it was asked
++// for: all of it comes out of the read budget, and the bytes are the right ones.
++func TestHangExtendReadStaysInBudget(t *testing.T) {
++	store, m, _ := newHangStore(t, false)
++	for _, s := range m.activeStores() {
++		s.checksum = CsExtend
++	}
++	data := make([]byte, 128<<10)
++	for i := range data {
++		data[i] = byte(i % 251)
++	}
++	_, key, s := cachedOn(t, store, m, data)
++	for _, r := range [][2]int{{0, len(data)}, {1, 64 << 10}, {csBlock - 1, 2}, {len(data) - 3, 3}} {
++		buf := make([]byte, r[1])
++		n, opened, err := s.read(key, buf, r[0], false)
++		require.True(t, opened)
++		require.NoError(t, err)
++		require.Equal(t, data[r[0]:r[0]+r[1]], buf[:n])
++	}
++	path := s.cachePath(key)
++	require.NoError(t, os.Remove(path))
++	require.NoError(t, syscall.Mkfifo(path, 0o600))
++	_, _, err := s.read(key, make([]byte, 64<<10), 1, false)
++	require.ErrorIs(t, err, errCacheHung)
++	// bytes 1..64Ki+1 are three checksum blocks, 96 KiB, a 128 KiB buffer
++	require.EqualValues(t, 128<<10, readBuffers.Load())
++	w, err := os.OpenFile(path, os.O_WRONLY, 0)
++	require.NoError(t, err)
++	require.NoError(t, w.Close())
++	require.Eventually(t, func() bool { return readBuffers.Load() == 0 }, 3*time.Second, 10*time.Millisecond)
++}
++
++// A scan that finds the block and ends while mayHave looks must not hide it.
++func TestHangMayHaveDuringScanEnd(t *testing.T) {
++	mem, err := object.CreateStorage("mem", "", "", "", "")
++	require.NoError(t, err)
++	conf := defaultConf
++	conf.CacheDir = t.TempDir()
++	conf.CacheScanInterval = 0 // one scan, at the start
++	store := NewCachedStore(mem, conf, nil).(*cachedStore)
++	m := store.bcache.(*cacheManager)
++	defer m.stop()
++	s := m.activeStores()[0]
++	require.Eventually(t, s.isScanned, time.Second, time.Millisecond)
++	s.Lock()
++	s.scanned = false
++	s.Unlock()
++	key := sliceForRead(7, 4, store).key(0)
++	k := s.getCacheKey(key)
++	stop := make(chan struct{})
++	done := make(chan struct{})
++	go func() { // what a scan does, over and over: the block is always there to find
++		defer close(done)
++		for {
++			select {
++			case <-stop:
++				return
++			default:
++			}
++			s.Lock()
++			s.keys.reset()
++			s.scanned = false
++			s.Unlock()
++			s.Lock()
++			s.keys.add(k, cacheItem{size: 4})
++			s.Unlock()
++			s.Lock()
++			s.scanned = true
++			s.Unlock()
++		}
++	}()
++	missed := 0
++	for i := 0; i < 1_000_000 && missed == 0; i++ {
++		if !s.mayHave(key) {
++			missed++
++		}
++	}
++	close(stop)
++	<-done
++	require.Zero(t, missed)
++}
++
++// Calls that wait for a slot hold no buffer.
++func TestHangNoBufferWithoutSlot(t *testing.T) {
++	store, m, _ := newHangStore(t, false)
++	data := bytes.Repeat([]byte("jfs!"), 32<<10)
++	_, key, s := cachedOn(t, store, m, data)
++	for i := 0; i < maxCacheIO; i++ {
++		s.guard.slots <- struct{}{}
++	}
++	var wg sync.WaitGroup
++	for i := 0; i < 8; i++ {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			_, opened, err := s.read(key, make([]byte, len(data)), 0, false)
++			require.True(t, opened)
++			require.NoError(t, err)
++		}()
++	}
++	time.Sleep(hangLimit / 4)
++	require.Zero(t, readBuffers.Load())
++	for i := 0; i < maxCacheIO; i++ {
++		<-s.guard.slots
++	}
++	wg.Wait()
++	require.Zero(t, readBuffers.Load())
++}
++
++// What a given up eviction did not delete stays in the index and the count.
++func TestHangAbandonedEvictionIsCounted(t *testing.T) {
++	setHangEnv(t)
++	mem, err := object.CreateStorage("mem", "", "", "", "")
++	require.NoError(t, err)
++	const blocks, size = 100, 4 << 10
++	conf := defaultConf
++	conf.CacheDir = t.TempDir()
++	conf.CacheSize = 2 * blocks * (size + 4096)
++	conf.FreeSpace = 0.0001
++	conf.CacheScanInterval = -1
++	conf.Prefetch = 0
++	store := NewCachedStore(mem, conf, nil).(*cachedStore)
++	m := store.bcache.(*cacheManager)
++	defer m.stop()
++	s := m.activeStores()[0]
++	for i := uint64(1); i <= blocks; i++ {
++		page := NewPage(make([]byte, size))
++		s.cache(sliceForRead(i, size, store).key(0), page, true, false)
++		page.Release()
++	}
++	require.Eventually(t, func() bool { return s.usedMemory() == 0 }, 10*time.Second, 10*time.Millisecond)
++
++	var calls atomic.Int32
++	slow := func() {
++		if calls.Add(1) == 2 { // the first removal, after statfs
++			time.Sleep(hangLimit * 3 / 2)
++		}
++	}
++	s.guard.hook.Store(&slow)
++	defer s.guard.hook.Store(nil)
++	s.Lock()
++	s.capacity /= 4
++	s.cleanupFull()
++	s.Unlock()
++	require.Eventually(t, func() bool { return !s.guard.stuck() }, 3*hangLimit, 10*time.Millisecond)
++	files, err := filepath.Glob(filepath.Join(s.dir, cacheDir, "chunks", "*", "*", "*"))
++	require.NoError(t, err)
++	s.Lock()
++	defer s.Unlock()
++	require.Equal(t, len(files)+1, s.keys.len(), "all but the one removed late are counted")
++	require.EqualValues(t, s.keys.len()*(size+4096), s.used)
++}
++
++func TestHangGuardOffByDefault(t *testing.T) {
++	require.Zero(t, cacheIOTimeout)
++	require.Nil(t, newIOGuard())
++}
++
++func BenchmarkHangCachedRead(b *testing.B) {
++	for _, c := range []struct {
++		name  string
++		limit time.Duration
++	}{{"off", 0}, {"on", 5 * time.Second}} {
++		for _, size := range []int{4 << 10, 128 << 10, 1 << 20} {
++			b.Run(c.name+"/"+strconvSize(size), func(b *testing.B) {
++				old := cacheIOTimeout
++				cacheIOTimeout = c.limit
++				defer func() { cacheIOTimeout = old }()
++				mem, _ := object.CreateStorage("mem", "", "", "", "")
++				conf := defaultConf
++				conf.CacheDir = b.TempDir()
++				conf.CacheScanInterval = -1
++				conf.OSCache = true
++				store := NewCachedStore(mem, conf, nil).(*cachedStore)
++				m := store.bcache.(*cacheManager)
++				defer m.stop()
++				data := make([]byte, 4<<20)
++				w := store.NewWriter(1, 0)
++				_, _ = w.WriteAt(data, 0)
++				if err := w.Finish(len(data)); err != nil {
++					b.Fatal(err)
++				}
++				key := sliceForRead(1, len(data), store).key(0)
++				page := NewPage(data)
++				m.cache(key, page, true, false)
++				for m.usedMemory() != 0 {
++					time.Sleep(time.Millisecond)
++				}
++				buf := NewOffPage(size)
++				defer buf.Release()
++				r := store.NewReader(1, len(data))
++				b.SetBytes(int64(size))
++				b.ResetTimer()
++				for i := 0; i < b.N; i++ {
++					if _, err := r.ReadAt(context.Background(), buf, (i*size)%(len(data)-size+1)); err != nil {
++						b.Fatal(err)
++					}
++				}
++				b.StopTimer()
++				if m.length() != 1 {
++					b.Fatal("folder was taken out")
++				}
++			})
++		}
++	}
++}
++
++func strconvSize(n int) string {
++	if n >= 1<<20 {
++		return "1M"
++	}
++	if n >= 128<<10 {
++		return "128K"
++	}
++	return "4K"
++}
+diff --git a/pkg/chunk/mem_cache.go b/pkg/chunk/mem_cache.go
+index 267b22d..ffcfb97 100644
+--- a/pkg/chunk/mem_cache.go
++++ b/pkg/chunk/mem_cache.go
+@@ -212,3 +212,10 @@ func (c *memcache) stage(key string, data []byte, tierID uint8) (string, error)
+ func (c *memcache) uploaded(key string, size int)    {}
+ func (c *memcache) isEmpty() bool                    { return false }
+ func (c *memcache) getMetrics() *cacheManagerMetrics { return c.metrics }
++
++func (c *memcache) read(key string, p []byte, off int, dropOS bool) (int, bool, error) {
++	r, err := c.load(key)
++	return readClose(r, err, p, off, dropOS)
++}
++
++func (c *memcache) guardOf(path string) (*ioGuard, func()) { return nil, nil }

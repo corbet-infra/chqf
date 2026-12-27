@@ -1,0 +1,163 @@
+Reason: Fix umount --flush with multiple --cache-dir directories (previously joined as one path and reported flushed early) and restrict --flush to --staging-dir when configured so a hung read-cache directory does not block unmount.
+Licence: Apache-2.0, as the upstream project. Ours.
+
+diff --git a/cmd/umount.go b/cmd/umount.go
+index d23cb7d..3189177 100644
+--- a/cmd/umount.go
++++ b/cmd/umount.go
+@@ -22,12 +22,12 @@ import (
+ 	"io/fs"
+ 	"os"
+ 	"os/exec"
+-	"path"
+ 	"path/filepath"
+ 	"runtime"
+ 	"time"
+ 
+ 	"github.com/dustin/go-humanize"
++	"github.com/juicedata/juicefs/pkg/utils"
+ 	"github.com/juicedata/juicefs/pkg/vfs"
+ 	"github.com/pkg/errors"
+ 	"github.com/urfave/cli/v2"
+@@ -114,12 +114,12 @@ func umount(ctx *cli.Context) error {
+ 			return errors.Wrap(err, "failed to parse config")
+ 		}
+ 		if conf.Chunk.Writeback {
+-			stagingDir := path.Join(conf.Chunk.CacheDir, "rawstaging")
+-			if err := waitWritebackComplete(stagingDir); err != nil {
++			dirs := flushDirs(conf.Chunk.CacheDir, conf.Chunk.StagingDir)
++			if err := waitWritebackComplete(dirs); err != nil {
+ 				return err
+ 			}
+ 			defer func() {
+-				size, _ := fileSizeInDir(stagingDir)
++				size, _ := stagingSize(dirs)
+ 				clearLastLine()
+ 				if size == 0 {
+ 					fmt.Println("\rAll staging chunks are flushed")
+@@ -132,23 +132,49 @@ func umount(ctx *cli.Context) error {
+ 	return doUmount(mp, ctx.Bool("force"))
+ }
+ 
+-func waitWritebackComplete(stagingDir string) error {
+-	lastLeft := uint64(0)
+-	for {
+-		_, err := os.Stat(stagingDir)
+-		if err != nil {
+-			if os.IsNotExist(err) {
+-				return nil
++// flushDirs returns the folders that --flush has to read. With --staging-dir only
++// that one takes staged blocks, and reading any other could hang on a drive that
++// is away.
++func flushDirs(cacheDir, stagingDir string) string {
++	if stagingDir != "" {
++		return stagingDir
++	}
++	// without it, staged blocks can be in any of the folders
++	return cacheDir
++}
++
++// stagingSize returns the bytes staged under all folders of a cache dir list.
++func stagingSize(cacheDir string) (uint64, error) {
++	var total uint64
++	for _, d := range utils.SplitDir(cacheDir) {
++		dir := filepath.Join(d, "rawstaging")
++		matches, _ := filepath.Glob(dir)
++		if len(matches) == 0 {
++			matches = []string{dir}
++		}
++		for _, m := range matches {
++			if _, err := os.Stat(m); os.IsNotExist(err) {
++				continue
++			} else if err != nil {
++				return 0, errors.Wrap(err, "failed to read staging directory")
+ 			}
+-			return errors.Wrap(err, "failed to read staging directory")
++			size, err := fileSizeInDir(m)
++			if err != nil && !os.IsNotExist(err) {
++				return 0, errors.Wrap(err, "failed to read staging directory")
++			}
++			total += size
+ 		}
++	}
++	return total, nil
++}
++
++func waitWritebackComplete(cacheDir string) error {
++	lastLeft := uint64(0)
++	for {
+ 		start := time.Now()
+-		size, err := fileSizeInDir(stagingDir)
++		size, err := stagingSize(cacheDir)
+ 		if err != nil {
+-			if os.IsNotExist(err) {
+-				continue
+-			}
+-			return errors.Wrap(err, "failed to read staging directory")
++			return err
+ 		}
+ 		if lastLeft == 0 {
+ 			lastLeft = size
+diff --git a/cmd/umount_flush_test.go b/cmd/umount_flush_test.go
+new file mode 100644
+index 0000000..374e46d
+--- /dev/null
++++ b/cmd/umount_flush_test.go
+@@ -0,0 +1,12 @@
++package cmd
++
++import "testing"
++
++func TestFlushDirs(t *testing.T) {
++	if got := flushDirs("/a:/b:/s", "/s"); got != "/s" {
++		t.Fatalf("with a staging folder: %s", got)
++	}
++	if got := flushDirs("/a:/b", ""); got != "/a:/b" {
++		t.Fatalf("without a staging folder: %s", got)
++	}
++}
+diff --git a/cmd/umount_staging_test.go b/cmd/umount_staging_test.go
+new file mode 100644
+index 0000000..30af60a
+--- /dev/null
++++ b/cmd/umount_staging_test.go
+@@ -0,0 +1,29 @@
++package cmd
++
++import (
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++)
++
++func TestStagingSize(t *testing.T) {
++	a, b := t.TempDir(), t.TempDir()
++	list := strings.Join([]string{a, b, filepath.Join(a, "missing")}, string(os.PathListSeparator))
++	if n, err := stagingSize(list); err != nil || n != 0 {
++		t.Fatalf("empty: %d %v", n, err)
++	}
++	for i, d := range []string{a, b} {
++		dir := filepath.Join(d, "rawstaging", "chunks")
++		if err := os.MkdirAll(dir, 0o755); err != nil {
++			t.Fatal(err)
++		}
++		if err := os.WriteFile(filepath.Join(dir, "block"), make([]byte, 10*(i+1)), 0o600); err != nil {
++			t.Fatal(err)
++		}
++	}
++	// directory entries are not counted, only the two blocks
++	if n, err := stagingSize(list); err != nil || n != 30 {
++		t.Fatalf("two folders: %d %v", n, err)
++	}
++}
+diff --git a/docs/en/guide/cache.md b/docs/en/guide/cache.md
+index c0cc5be..98a0a18 100644
+--- a/docs/en/guide/cache.md
++++ b/docs/en/guide/cache.md
+@@ -288,4 +288,4 @@ When multiple cache directories are set, or multiple devices are used as cache d
+ 
+ Therefore, it is recommended that the available space of different cache directories/cache disks be consistent, otherwise it may cause the situation that the space of a certain cache directory cannot be fully utilized. For example, `--cache-dir` is `/data1:/data2`, where `/data1` has a free space of 1GiB, `/data2` has a free space of 2GiB, `--cache-size` is 3GiB, `--free-space-ratio` is 0.1. Because the cache write strategy is to write evenly, the maximum space allocated to each cache directory is `3GiB / 2 = 1.5GiB`, resulting in a maximum of 1.5GiB cache space in the `/data2` directory instead of `2GiB * 0.9 = 1.8GiB`.
+ 
+-When `--writeback` is enabled with multiple cache directories, `--staging-dir` restricts writeback staging blocks to one of the directories listed in `--cache-dir` (mounting fails otherwise). If the chosen staging directory is unavailable or fails, blocks are uploaded directly to object storage rather than staged in another directory. Staged blocks left in other directories from an earlier run without `--staging-dir` are still scanned, uploaded, and removed on startup.
++When `--writeback` is enabled with multiple cache directories, `--staging-dir` restricts writeback staging blocks to one of the directories listed in `--cache-dir` (mounting fails otherwise). If the chosen staging directory is unavailable or fails, blocks are uploaded directly to object storage rather than staged in another directory. Staged blocks left in other directories from an earlier run without `--staging-dir` are still scanned, uploaded, and removed on startup. `umount --flush` waits for the staging directory only, so it does not wait for those older blocks; the next mount uploads them.

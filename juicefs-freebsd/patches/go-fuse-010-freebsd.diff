@@ -1,0 +1,621 @@
+Reason: Port FreeBSD FUSE support (mount, types, syscall, attr, poll, splice, request, print, server) from hanwen/go-fuse onto juicedata/go-fuse v2.1, which lacks FreeBSD files.
+Licence: BSD-3-Clause, as the upstream project. Ported from hanwen/go-fuse.
+
+diff --git a/fuse/attr_freebsd.go b/fuse/attr_freebsd.go
+new file mode 100644
+index 0000000..e77b19e
+--- /dev/null
++++ b/fuse/attr_freebsd.go
+@@ -0,0 +1,27 @@
++// Copyright 2016 the Go-FUSE Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package fuse
++
++import (
++	"syscall"
++)
++
++func (a *Attr) FromStat(s *syscall.Stat_t) {
++	a.Ino = uint64(s.Ino)
++	a.Size = uint64(s.Size)
++	a.Blocks = uint64(s.Blocks)
++	a.Atime = uint64(s.Atimespec.Sec)
++	a.Atimensec = uint32(s.Atimespec.Nsec)
++	a.Mtime = uint64(s.Mtimespec.Sec)
++	a.Mtimensec = uint32(s.Mtimespec.Nsec)
++	a.Ctime = uint64(s.Ctimespec.Sec)
++	a.Ctimensec = uint32(s.Ctimespec.Nsec)
++	a.Mode = uint32(s.Mode)
++	a.Nlink = uint32(s.Nlink)
++	a.Uid = uint32(s.Uid)
++	a.Gid = uint32(s.Gid)
++	a.Rdev = uint32(s.Rdev)
++	a.Blksize = uint32(s.Blksize)
++}
+diff --git a/fuse/mount_freebsd.go b/fuse/mount_freebsd.go
+new file mode 100644
+index 0000000..b4e575e
+--- /dev/null
++++ b/fuse/mount_freebsd.go
+@@ -0,0 +1,71 @@
++// Copyright 2016 the Go-FUSE Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package fuse
++
++import (
++	"fmt"
++	"os"
++	"os/exec"
++	"strings"
++	"syscall"
++)
++
++// mount opens /dev/fuse and hands the descriptor to mount_fusefs(8), the same
++// way libfuse does it on FreeBSD.
++func mount(mountPoint string, opts *MountOptions, ready chan<- error) (fd int, err error) {
++	if fd = parseFuseFd(mountPoint); fd >= 0 {
++		close(ready)
++		return fd, nil
++	}
++	bin, err := fusermountBinary()
++	if err != nil {
++		return -1, err
++	}
++	// Not os.OpenFile: the descriptor must outlive any os.File garbage collection.
++	fd, err = syscall.Open("/dev/fuse", syscall.O_RDWR, 0)
++	if err != nil {
++		return -1, fmt.Errorf("open /dev/fuse (is fusefs.ko loaded?): %w", err)
++	}
++	syscall.CloseOnExec(fd)
++
++	null, err := syscall.Open(os.DevNull, syscall.O_RDWR, 0)
++	if err != nil {
++		syscall.Close(fd)
++		return -1, err
++	}
++	defer syscall.Close(null)
++
++	// Not exec.Command: an os.File for ExtraFiles would close the descriptor
++	// when it is collected. The device becomes descriptor 3 of the child.
++	argv := []string{bin, "--safe", "-o", strings.Join(opts.optionsStrings(), ","), "3", mountPoint}
++	pid, err := syscall.ForkExec(bin, argv, &syscall.ProcAttr{
++		Env:   append(os.Environ(), "MOUNT_FUSEFS_CALL_BY_LIB=1"),
++		Files: []uintptr{uintptr(null), os.Stdout.Fd(), os.Stderr.Fd(), uintptr(fd)},
++	})
++	var ws syscall.WaitStatus
++	if err == nil {
++		err = handleEINTR(func() error {
++			_, err := syscall.Wait4(pid, &ws, 0, nil)
++			return err
++		})
++	}
++	if err == nil && ws.ExitStatus() != 0 {
++		err = fmt.Errorf("exit status %d", ws.ExitStatus())
++	}
++	if err != nil {
++		syscall.Close(fd)
++		return -1, fmt.Errorf("mount_fusefs: %w", err)
++	}
++	close(ready)
++	return fd, nil
++}
++
++func unmount(mountPoint string, opts *MountOptions) error {
++	return syscall.Unmount(mountPoint, 0)
++}
++
++func fusermountBinary() (string, error) {
++	return exec.LookPath("mount_fusefs")
++}
+diff --git a/fuse/poll_freebsd.go b/fuse/poll_freebsd.go
+new file mode 100644
+index 0000000..2a6eaa9
+--- /dev/null
++++ b/fuse/poll_freebsd.go
+@@ -0,0 +1,25 @@
++package fuse
++
++import (
++	"path/filepath"
++	"syscall"
++
++	"golang.org/x/sys/unix"
++)
++
++func pollHack(mountPoint string) error {
++	fd, err := syscall.Open(filepath.Join(mountPoint, pollHackName), syscall.O_RDONLY, 0)
++	if err != nil {
++		return err
++	}
++	pollData := []unix.PollFd{{
++		Fd:     int32(fd),
++		Events: unix.POLLIN | unix.POLLPRI | unix.POLLOUT,
++	}}
++
++	// Trigger _OP_POLL, so we can say ENOSYS. We don't care about
++	// the return value.
++	unix.Poll(pollData, 0)
++	syscall.Close(fd)
++	return nil
++}
+diff --git a/fuse/print.go b/fuse/print.go
+index 723f832..9a75707 100644
+--- a/fuse/print.go
++++ b/fuse/print.go
+@@ -54,19 +54,16 @@ var (
+ 		RELEASE_FLUSH: "FLUSH",
+ 	})
+ 	openFlagNames = newFlagNames(map[int64]string{
+-		int64(os.O_WRONLY):        "WRONLY",
+-		int64(os.O_RDWR):          "RDWR",
+-		int64(os.O_APPEND):        "APPEND",
+-		int64(syscall.O_ASYNC):    "ASYNC",
+-		int64(os.O_CREATE):        "CREAT",
+-		int64(os.O_EXCL):          "EXCL",
+-		int64(syscall.O_NOCTTY):   "NOCTTY",
+-		int64(syscall.O_NONBLOCK): "NONBLOCK",
+-		int64(os.O_SYNC):          "SYNC",
+-		int64(os.O_TRUNC):         "TRUNC",
+-		// syscall.O_LARGEFILE is 0x0 on x86_64, but the
+-		// kernel supplies 0x8000 anyway.
+-		0x8000:                     "LARGEFILE",
++		int64(os.O_WRONLY):         "WRONLY",
++		int64(os.O_RDWR):           "RDWR",
++		int64(os.O_APPEND):         "APPEND",
++		int64(syscall.O_ASYNC):     "ASYNC",
++		int64(os.O_CREATE):         "CREAT",
++		int64(os.O_EXCL):           "EXCL",
++		int64(syscall.O_NOCTTY):    "NOCTTY",
++		int64(syscall.O_NONBLOCK):  "NONBLOCK",
++		int64(os.O_SYNC):           "SYNC",
++		int64(os.O_TRUNC):          "TRUNC",
+ 		int64(syscall.O_CLOEXEC):   "CLOEXEC",
+ 		int64(syscall.O_DIRECTORY): "DIRECTORY",
+ 	})
+diff --git a/fuse/print_darwin.go b/fuse/print_darwin.go
+index a9af949..2e0a094 100644
+--- a/fuse/print_darwin.go
++++ b/fuse/print_darwin.go
+@@ -9,6 +9,7 @@ import (
+ )
+ 
+ func init() {
++	openFlagNames.set(0x8000, "LARGEFILE")
+ 	initFlagNames.set(CAP_NODE_RWLOCK, "NODE_RWLOCK")
+ 	initFlagNames.set(CAP_RENAME_SWAP, "RENAME_SWAP")
+ 	initFlagNames.set(CAP_RENAME_EXCL, "RENAME_EXCL")
+diff --git a/fuse/print_freebsd.go b/fuse/print_freebsd.go
+new file mode 100644
+index 0000000..83b59df
+--- /dev/null
++++ b/fuse/print_freebsd.go
+@@ -0,0 +1,60 @@
++// Copyright 2016 the Go-FUSE Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package fuse
++
++import (
++	"fmt"
++	"syscall"
++)
++
++func init() {
++	openFlagNames.set(syscall.O_DIRECT, "DIRECT")
++	initFlagNames.set(CAP_NO_OPENDIR_SUPPORT, "NO_OPENDIR_SUPPORT")
++}
++
++func (a *Attr) string() string {
++	return fmt.Sprintf(
++		"{M0%o SZ=%d L=%d "+
++			"%d:%d "+
++			"B%d*%d i%d:%d "+
++			"A %f "+
++			"M %f "+
++			"C %f}",
++		a.Mode, a.Size, a.Nlink,
++		a.Uid, a.Gid,
++		a.Blocks, a.Blksize,
++		a.Rdev, a.Ino, ft(a.Atime, a.Atimensec), ft(a.Mtime, a.Mtimensec),
++		ft(a.Ctime, a.Ctimensec))
++}
++
++func (in *CreateIn) string() string {
++	return fmt.Sprintf(
++		"{0%o [%s] (0%o)}", in.Mode,
++		flagString(openFlagNames, int64(in.Flags), "O_RDONLY"), in.Umask)
++}
++
++func (in *GetAttrIn) string() string {
++	return fmt.Sprintf("{Fh %d %s}", in.Fh_, flagString(getAttrFlagNames, int64(in.Flags_), ""))
++}
++
++func (in *MknodIn) string() string {
++	return fmt.Sprintf("{0%o (0%o), %d}", in.Mode, in.Umask, in.Rdev)
++}
++
++func (in *ReadIn) string() string {
++	return fmt.Sprintf("{Fh %d [%d +%d) %s L %d %s}",
++		in.Fh, in.Offset, in.Size,
++		flagString(readFlagNames, int64(in.ReadFlags), ""),
++		in.LockOwner,
++		flagString(openFlagNames, int64(in.Flags), "RDONLY"))
++}
++
++func (in *WriteIn) string() string {
++	return fmt.Sprintf("{Fh %d [%d +%d) %s L %d %s}",
++		in.Fh, in.Offset, in.Size,
++		flagString(writeFlagNames, int64(in.WriteFlags), ""),
++		in.LockOwner,
++		flagString(openFlagNames, int64(in.Flags), "RDONLY"))
++}
+diff --git a/fuse/print_linux.go b/fuse/print_linux.go
+index 2187c95..39ebdb9 100644
+--- a/fuse/print_linux.go
++++ b/fuse/print_linux.go
+@@ -10,6 +10,9 @@ import (
+ )
+ 
+ func init() {
++	// syscall.O_LARGEFILE is 0x0 on x86_64, but the
++	// kernel supplies 0x8000 anyway.
++	openFlagNames.set(0x8000, "LARGEFILE")
+ 	openFlagNames.set(syscall.O_DIRECT, "DIRECT")
+ 	openFlagNames.set(syscall_O_NOATIME, "NOATIME")
+ 	initFlagNames.set(CAP_NO_OPENDIR_SUPPORT, "NO_OPENDIR_SUPPORT")
+diff --git a/fuse/request_freebsd.go b/fuse/request_freebsd.go
+new file mode 100644
+index 0000000..b93eef4
+--- /dev/null
++++ b/fuse/request_freebsd.go
+@@ -0,0 +1,13 @@
++// Copyright 2016 the Go-FUSE Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package fuse
++
++const outputHeaderSize = 160
++
++const (
++	_FUSE_KERNEL_VERSION   = 7
++	_MINIMUM_MINOR_VERSION = 12
++	_OUR_MINOR_VERSION     = 28
++)
+diff --git a/fuse/server.go b/fuse/server.go
+index a4f3cb5..f532250 100644
+--- a/fuse/server.go
++++ b/fuse/server.go
+@@ -459,7 +459,7 @@ func (ms *Server) getRootInode() (int, error) {
+ 		return 0, syscall.ENOENT
+ 	}
+ 	var argName = "-c"
+-	if runtime.GOOS == "darwin" {
++	if runtime.GOOS == "darwin" || runtime.GOOS == "freebsd" {
+ 		argName = "-f"
+ 	}
+ 	ctx := context.Background()
+diff --git a/fuse/server_freebsd.go b/fuse/server_freebsd.go
+new file mode 100644
+index 0000000..dc30490
+--- /dev/null
++++ b/fuse/server_freebsd.go
+@@ -0,0 +1,38 @@
++// Copyright 2016 the Go-FUSE Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package fuse
++
++import (
++	"syscall"
++)
++
++func (ms *Server) systemWrite(req *request, header []byte) Status {
++	if req.flatDataSize() == 0 {
++		err := handleEINTR(func() error {
++			_, err := syscall.Write(ms.mountFd, header)
++			return err
++		})
++		return ToStatus(err)
++	}
++
++	if req.fdData != nil {
++		sz := req.flatDataSize()
++		buf := ms.allocOut(req, uint32(sz))
++		req.flatData, req.status = req.fdData.Bytes(buf)
++		header = req.serializeHeader(len(req.flatData))
++	}
++
++	bufs := [][]byte{header}
++	if req.slices != nil {
++		bufs = append(bufs, req.slices...)
++	} else {
++		bufs = append(bufs, req.flatData)
++	}
++	_, err := writev(int(ms.mountFd), bufs)
++	if req.readResult != nil {
++		req.readResult.Done()
++	}
++	return ToStatus(err)
++}
+diff --git a/fuse/splice_freebsd.go b/fuse/splice_freebsd.go
+new file mode 100644
+index 0000000..dc4774a
+--- /dev/null
++++ b/fuse/splice_freebsd.go
+@@ -0,0 +1,17 @@
++// Copyright 2016 the Go-FUSE Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package fuse
++
++import (
++	"fmt"
++)
++
++func (s *Server) setSplice() {
++	s.canSplice = false
++}
++
++func (ms *Server) trySplice(header []byte, req *request, fdData *readResultFd) error {
++	return fmt.Errorf("unimplemented")
++}
+diff --git a/fuse/syscall_freebsd.go b/fuse/syscall_freebsd.go
+new file mode 100644
+index 0000000..1a550dc
+--- /dev/null
++++ b/fuse/syscall_freebsd.go
+@@ -0,0 +1,51 @@
++// Copyright 2016 the Go-FUSE Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package fuse
++
++import (
++	"os"
++	"syscall"
++	"unsafe"
++)
++
++const MSG_CMSG_CLOEXEC = syscall.MSG_CMSG_CLOEXEC
++
++// TODO - move these into Go's syscall package.
++
++func sys_writev(fd int, iovecs *syscall.Iovec, cnt int) (n int, err error) {
++	n1, _, e1 := syscall.Syscall(
++		syscall.SYS_WRITEV,
++		uintptr(fd), uintptr(unsafe.Pointer(iovecs)), uintptr(cnt))
++	n = int(n1)
++	if e1 != 0 {
++		err = syscall.Errno(e1)
++	}
++	return n, err
++}
++
++func writev(fd int, packet [][]byte) (n int, err error) {
++	iovecs := make([]syscall.Iovec, 0, len(packet))
++
++	for _, v := range packet {
++		if len(v) == 0 {
++			continue
++		}
++		vec := syscall.Iovec{
++			Base: &v[0],
++		}
++		vec.SetLen(len(v))
++		iovecs = append(iovecs, vec)
++	}
++
++	sysErr := handleEINTR(func() error {
++		var err error
++		n, err = sys_writev(fd, &iovecs[0], len(iovecs))
++		return err
++	})
++	if sysErr != nil {
++		err = os.NewSyscallError("writev", sysErr)
++	}
++	return n, err
++}
+diff --git a/fuse/types.go b/fuse/types.go
+index 36b2b41..f3dae97 100644
+--- a/fuse/types.go
++++ b/fuse/types.go
+@@ -44,9 +44,6 @@ const (
+ 	// ENOSYS Function not implemented
+ 	ENOSYS = Status(syscall.ENOSYS)
+ 
+-	// ENODATA No data available
+-	ENODATA = Status(syscall.ENODATA)
+-
+ 	// ENOTDIR Not a directory
+ 	ENOTDIR = Status(syscall.ENOTDIR)
+ 
+diff --git a/fuse/types_darwin.go b/fuse/types_darwin.go
+index fdaa21f..4c5f8d5 100644
+--- a/fuse/types_darwin.go
++++ b/fuse/types_darwin.go
+@@ -9,6 +9,9 @@ import (
+ )
+ 
+ const (
++	// ENODATA No data available
++	ENODATA = Status(syscall.ENODATA)
++
+ 	ENOATTR = Status(syscall.ENOATTR) // ENOATTR is not defined for all GOOS.
+ 
+ 	// EREMOTEIO is not supported on Darwin.
+diff --git a/fuse/types_freebsd.go b/fuse/types_freebsd.go
+new file mode 100644
+index 0000000..1af340b
+--- /dev/null
++++ b/fuse/types_freebsd.go
+@@ -0,0 +1,147 @@
++// Copyright 2016 the Go-FUSE Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package fuse
++
++import (
++	"syscall"
++)
++
++const (
++	// ENODATA does not exist on FreeBSD.
++	ENODATA = Status(syscall.EIO)
++
++	ENOATTR = Status(syscall.ENOATTR)
++
++	// EREMOTEIO is not defined on FreeBSD.
++	EREMOTEIO = Status(syscall.EIO)
++)
++
++// To be set in InitIn/InitOut.Flags. FreeBSD's fuse_kernel.h defines none of
++// the flags above bit 23 that this package knows about.
++const (
++	CAP_NO_OPENDIR_SUPPORT  = (1 << 24)
++	CAP_EXPLICIT_INVAL_DATA = 0x0
++
++	// CAP_RENAME_SWAP only exists on OSX.
++	CAP_RENAME_SWAP = 0x0
++)
++
++type Attr struct {
++	Ino  uint64
++	Size uint64
++
++	// Blocks is the number of 512-byte blocks that the file occupies on disk.
++	Blocks    uint64
++	Atime     uint64
++	Mtime     uint64
++	Ctime     uint64
++	Atimensec uint32
++	Mtimensec uint32
++	Ctimensec uint32
++	Mode      uint32
++	Nlink     uint32
++	Owner
++	Rdev uint32
++
++	// Blksize is the preferred size for file system operations.
++	Blksize uint32
++	Padding uint32
++}
++
++type SetAttrIn struct {
++	SetAttrInCommon
++}
++
++const (
++	// Mask for GetAttrIn.Flags. If set, GetAttrIn has a file handle set.
++	FUSE_GETATTR_FH = (1 << 0)
++)
++
++type GetAttrIn struct {
++	InHeader
++
++	Flags_ uint32
++	Dummy  uint32
++	Fh_    uint64
++}
++
++// Flags accesses the flags. This is a method, because OSXFuse does not
++// have GetAttrIn flags.
++func (g *GetAttrIn) Flags() uint32 {
++	return g.Flags_
++}
++
++// Fh accesses the file handle. This is a method, because OSXFuse does not
++// have GetAttrIn flags.
++func (g *GetAttrIn) Fh() uint64 {
++	return g.Fh_
++}
++
++type CreateIn struct {
++	InHeader
++	Flags uint32
++
++	// Mode for the new file; already takes Umask into account.
++	Mode uint32
++
++	// Umask used for this create call.
++	Umask   uint32
++	Padding uint32
++}
++
++type MknodIn struct {
++	InHeader
++
++	// Mode to use, including the Umask value
++	Mode    uint32
++	Rdev    uint32
++	Umask   uint32
++	Padding uint32
++}
++
++type ReadIn struct {
++	InHeader
++	Fh        uint64
++	Offset    uint64
++	Size      uint32
++	ReadFlags uint32
++	LockOwner uint64
++	Flags     uint32
++	Padding   uint32
++}
++
++type WriteIn struct {
++	InHeader
++	Fh         uint64
++	Offset     uint64
++	Size       uint32
++	WriteFlags uint32
++	LockOwner  uint64
++	Flags      uint32
++	Padding    uint32
++}
++
++type SetXAttrIn struct {
++	InHeader
++	Size  uint32
++	Flags uint32
++}
++
++type GetXAttrIn struct {
++	InHeader
++	Size    uint32
++	Padding uint32
++}
++
++func (s *StatfsOut) FromStatfsT(statfs *syscall.Statfs_t) {
++	s.Blocks = statfs.Blocks
++	s.Bsize = uint32(statfs.Bsize)
++	s.Bfree = statfs.Bfree
++	s.Bavail = uint64(statfs.Bavail)
++	s.Files = statfs.Files
++	s.Ffree = uint64(statfs.Ffree)
++	s.Frsize = uint32(statfs.Bsize) // FreeBSD has no f_frsize; blocks are counted in f_bsize.
++	s.NameLen = statfs.Namemax
++}
+diff --git a/fuse/types_linux.go b/fuse/types_linux.go
+index 4cae765..b3905bd 100644
+--- a/fuse/types_linux.go
++++ b/fuse/types_linux.go
+@@ -9,6 +9,9 @@ import (
+ )
+ 
+ const (
++	// ENODATA No data available
++	ENODATA = Status(syscall.ENODATA)
++
+ 	ENOATTR = Status(syscall.ENODATA) // On Linux, ENOATTR is an alias for ENODATA.
+ 
+ 	// EREMOTEIO Remote I/O error

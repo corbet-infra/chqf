@@ -1,0 +1,664 @@
+Reason: Add FreeBSD support (platform helpers for statfs, atime, memory usage, rlimit, passfd, FUSE mount/device/groups; refuse moving a directory below itself on FreeBSD; adjust test expectations for BSD ownership and ENOATTR) and point go.mod at the local patched ../go-fuse.
+Licence: Apache-2.0, as the upstream project. Ours.
+
+diff --git a/cmd/bench.go b/cmd/bench.go
+index 0414f6f..6ab8846 100644
+--- a/cmd/bench.go
++++ b/cmd/bench.go
+@@ -335,6 +335,9 @@ func bench(ctx *cli.Context) error {
+ 		purgeArgs = append(purgeArgs, "/bin/sh", "-c", "echo 3 > /proc/sys/vm/drop_caches")
+ 	case "windows":
+ 		break
++	case "freebsd":
++		// There is no way to drop the page cache.
++		purgeArgs = []string{"sync"}
+ 	default:
+ 		logger.Fatal("Currently only support Linux/MacOS/Windows")
+ 	}
+diff --git a/cmd/flags.go b/cmd/flags.go
+index 982b637..78e5bca 100644
+--- a/cmd/flags.go
++++ b/cmd/flags.go
+@@ -168,7 +168,7 @@ func storageFlags() []cli.Flag {
+ func getDefaultCacheDir() string {
+ 	var defaultCacheDir = "/var/jfsCache"
+ 	switch runtime.GOOS {
+-	case "linux":
++	case "linux", "freebsd":
+ 		if os.Getuid() == 0 {
+ 			break
+ 		}
+diff --git a/cmd/format.go b/cmd/format.go
+index b9a4d19..11bb82e 100644
+--- a/cmd/format.go
++++ b/cmd/format.go
+@@ -100,7 +100,7 @@ Details: https://juicefs.com/docs/community/quick_start_guide`,
+ func formatStorageFlags() []cli.Flag {
+ 	var defaultBucket = "/var/jfs"
+ 	switch runtime.GOOS {
+-	case "linux":
++	case "linux", "freebsd":
+ 		if os.Getuid() == 0 {
+ 			break
+ 		}
+diff --git a/cmd/mount.go b/cmd/mount.go
+index 0d51944..6f23c6e 100644
+--- a/cmd/mount.go
++++ b/cmd/mount.go
+@@ -532,7 +532,7 @@ func insideContainer() bool {
+ func getDefaultLogDir() string {
+ 	var defaultLogDir = "/var/log"
+ 	switch runtime.GOOS {
+-	case "linux":
++	case "linux", "freebsd":
+ 		if os.Getuid() == 0 {
+ 			break
+ 		}
+diff --git a/cmd/mount_unix.go b/cmd/mount_unix.go
+index 2c24107..673bd28 100644
+--- a/cmd/mount_unix.go
++++ b/cmd/mount_unix.go
+@@ -634,7 +634,7 @@ func prepareMp(mp string) {
+ 				}
+ 			}
+ 		}
+-	case "linux":
++	case "linux", "freebsd":
+ 		f, err := os.CreateTemp(mp, ".test")
+ 		if err != nil && (os.IsPermission(err) || errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EROFS)) {
+ 			logger.Fatalf("Do not have write permission on %q", mp)
+@@ -924,10 +924,10 @@ func makeDaemon(c *cli.Context, conf *vfs.Config) error {
+ 
+ func increaseRlimit() {
+ 	var n uint64 = 100000
+-	err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Max: n, Cur: n})
++	err := setNofile(n)
+ 	for err != nil && n > 1024 {
+ 		n = n * 2 / 3
+-		err = syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Max: n, Cur: n})
++		err = setNofile(n)
+ 	}
+ 	if err != nil {
+ 		logger.Warnf("setrlimit to %d: %s", n, err)
+diff --git a/cmd/passfd_freebsd.go b/cmd/passfd_freebsd.go
+new file mode 100644
+index 0000000..8b184c9
+--- /dev/null
++++ b/cmd/passfd_freebsd.go
+@@ -0,0 +1,5 @@
++package cmd
++
++import "syscall"
++
++const MSG_CMSG_CLOEXEC = syscall.MSG_CMSG_CLOEXEC
+diff --git a/cmd/rlimit_freebsd.go b/cmd/rlimit_freebsd.go
+new file mode 100644
+index 0000000..d013627
+--- /dev/null
++++ b/cmd/rlimit_freebsd.go
+@@ -0,0 +1,8 @@
++package cmd
++
++import "syscall"
++
++// rlim_t is signed on FreeBSD.
++func setNofile(n uint64) error {
++	return syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Max: int64(n), Cur: int64(n)})
++}
+diff --git a/cmd/rlimit_unix.go b/cmd/rlimit_unix.go
+new file mode 100644
+index 0000000..58b40eb
+--- /dev/null
++++ b/cmd/rlimit_unix.go
+@@ -0,0 +1,9 @@
++//go:build !windows && !freebsd
++
++package cmd
++
++import "syscall"
++
++func setNofile(n uint64) error {
++	return syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Max: n, Cur: n})
++}
+diff --git a/cmd/umount.go b/cmd/umount.go
+index 4e751e7..d23cb7d 100644
+--- a/cmd/umount.go
++++ b/cmd/umount.go
+@@ -60,7 +60,7 @@ $ juicefs umount /mnt/jfs`,
+ func doUmount(mp string, force bool) error {
+ 	var cmd *exec.Cmd
+ 	switch runtime.GOOS {
+-	case "darwin":
++	case "darwin", "freebsd":
+ 		if force {
+ 			cmd = exec.Command("umount", "-f", mp)
+ 		} else {
+diff --git a/go.mod b/go.mod
+index 6baa327..8ec81f4 100644
+--- a/go.mod
++++ b/go.mod
+@@ -346,7 +346,7 @@ require (
+ 
+ replace github.com/minio/minio v0.0.0-20210206053228-97fe57bba92c => github.com/juicedata/minio v0.0.0-20260515071949-69a6cfc9da65
+ 
+-replace github.com/hanwen/go-fuse/v2 v2.1.1-0.20210611132105-24a1dfe6b4f8 => github.com/juicedata/go-fuse/v2 v2.1.1-0.20260819084346-22b3157c2d7f
++replace github.com/hanwen/go-fuse/v2 v2.1.1-0.20210611132105-24a1dfe6b4f8 => ../go-fuse
+ 
+ replace github.com/dgrijalva/jwt-go v3.2.0+incompatible => github.com/golang-jwt/jwt v3.2.1+incompatible
+ 
+diff --git a/pkg/chunk/utils_freebsd.go b/pkg/chunk/utils_freebsd.go
+new file mode 100644
+index 0000000..66f5a4b
+--- /dev/null
++++ b/pkg/chunk/utils_freebsd.go
+@@ -0,0 +1,48 @@
++/*
++ * JuiceFS, Copyright 2020 Juicedata, Inc.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package chunk
++
++import (
++	"os"
++	"syscall"
++	"time"
++
++	"golang.org/x/sys/unix"
++)
++
++func getAtime(fi os.FileInfo) time.Time {
++	if sst, ok := fi.Sys().(*syscall.Stat_t); ok {
++		return time.Unix(sst.Atimespec.Unix())
++	}
++	return fi.ModTime()
++}
++
++// x/sys/unix has no Fadvise wrapper for FreeBSD.
++const fadvDontNeed = 4 // POSIX_FADV_DONTNEED
++
++func dropOSCache(r ReadCloser) {
++	var fd uintptr
++	switch f := r.(type) {
++	case *cacheFile:
++		fd = f.Fd()
++	case *os.File:
++		fd = f.Fd()
++	default:
++		return
++	}
++	_, _, _ = unix.Syscall6(unix.SYS_POSIX_FADVISE, fd, 0, 0, fadvDontNeed, 0, 0)
++}
+diff --git a/pkg/chunk/utils_unix.go b/pkg/chunk/utils_unix.go
+index 06e8206..ed99725 100644
+--- a/pkg/chunk/utils_unix.go
++++ b/pkg/chunk/utils_unix.go
+@@ -34,7 +34,10 @@ func getNlink(fi os.FileInfo) int {
+ func getDiskUsage(path string) (uint64, uint64, uint64, uint64) {
+ 	var stat syscall.Statfs_t
+ 	if err := syscall.Statfs(path, &stat); err == nil {
+-		return stat.Blocks * uint64(stat.Bsize), stat.Bavail * uint64(stat.Bsize), stat.Files, stat.Ffree
++		// Bavail and Ffree are signed on FreeBSD and go negative on a
++		// filesystem filled into its root reserve.
++		avail, ffree := max(int64(stat.Bavail), 0), max(int64(stat.Ffree), 0)
++		return stat.Blocks * uint64(stat.Bsize), uint64(avail) * uint64(stat.Bsize), stat.Files, uint64(ffree)
+ 	} else {
+ 		logger.Warnf("statfs %s: %s", path, err)
+ 		return 1, 1, 1, 1
+diff --git a/pkg/fuse/device_freebsd.go b/pkg/fuse/device_freebsd.go
+new file mode 100644
+index 0000000..743b495
+--- /dev/null
++++ b/pkg/fuse/device_freebsd.go
+@@ -0,0 +1,24 @@
++/*
++ * JuiceFS, Copyright 2020 Juicedata, Inc.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package fuse
++
++// /dev/fuse is created by fusefs.ko and its access is set by devfs rules.
++func ensureFuseDev() {}
++
++func grantAccess() error {
++	return nil
++}
+diff --git a/pkg/fuse/fuse.go b/pkg/fuse/fuse.go
+index 0d85888..fd19e09 100644
+--- a/pkg/fuse/fuse.go
++++ b/pkg/fuse/fuse.go
+@@ -262,7 +262,8 @@ func (fs *fileSystem) Open(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.Op
+ 	} else if entry.Attr.KeepCache {
+ 		out.OpenFlags |= fuse.FOPEN_KEEP_CACHE
+ 	} else {
+-		if runtime.GOOS == "darwin" {
++		// FreeBSD holds the vnode lock during open: a notify before the reply deadlocks.
++		if runtime.GOOS == "darwin" || runtime.GOOS == "freebsd" {
+ 			go fsserv.InodeNotify(uint64(in.NodeId), -1, 0)
+ 		} else {
+ 			fsserv.InodeNotify(uint64(in.NodeId), -1, 0)
+diff --git a/pkg/fuse/fuse_freebsd.go b/pkg/fuse/fuse_freebsd.go
+new file mode 100644
+index 0000000..9b0c140
+--- /dev/null
++++ b/pkg/fuse/fuse_freebsd.go
+@@ -0,0 +1,39 @@
++/*
++ * JuiceFS, Copyright 2020 Juicedata, Inc.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package fuse
++
++import (
++	"github.com/hanwen/go-fuse/v2/fuse"
++)
++
++func getCreateUmask(mask uint32, defMask uint16) uint16 {
++	if defMask != 0xFFFF {
++		return defMask
++	}
++	return uint16(mask)
++}
++
++func getUmask(mask uint32, defMask uint16, isDir bool) uint16 {
++	if defMask != 0xFFFF {
++		return defMask
++	}
++	return uint16(mask)
++}
++
++func setBlksize(out *fuse.Attr, size uint32) {
++	out.Blksize = size
++}
+diff --git a/pkg/fuse/gidcache.go b/pkg/fuse/gidcache.go
+index 3b7003f..1bce63b 100644
+--- a/pkg/fuse/gidcache.go
++++ b/pkg/fuse/gidcache.go
+@@ -65,6 +65,9 @@ func findProcessGroups(pid, gid uint32) []uint32 {
+ 	if runtime.GOOS == "darwin" {
+ 		return []uint32{gid}
+ 	}
++	if runtime.GOOS == "freebsd" {
++		return sysctlProcessGroups(pid, gid)
++	}
+ 	path := fmt.Sprintf("/proc/%d/status", pid)
+ 	f, err := os.Open(path)
+ 	if err != nil {
+diff --git a/pkg/fuse/groups_freebsd.go b/pkg/fuse/groups_freebsd.go
+new file mode 100644
+index 0000000..04185f5
+--- /dev/null
++++ b/pkg/fuse/groups_freebsd.go
+@@ -0,0 +1,37 @@
++/*
++ * JuiceFS, Copyright 2020 Juicedata, Inc.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package fuse
++
++import (
++	"encoding/binary"
++
++	"golang.org/x/sys/unix"
++)
++
++func sysctlProcessGroups(pid, gid uint32) []uint32 {
++	gids := []uint32{gid}
++	buf, err := unix.SysctlRaw("kern.proc.groups", int(pid))
++	if err != nil {
++		return gids
++	}
++	for ; len(buf) >= 4; buf = buf[4:] {
++		if g := binary.NativeEndian.Uint32(buf); g != gid {
++			gids = append(gids, g)
++		}
++	}
++	return gids
++}
+diff --git a/pkg/fuse/groups_other.go b/pkg/fuse/groups_other.go
+new file mode 100644
+index 0000000..2f6303d
+--- /dev/null
++++ b/pkg/fuse/groups_other.go
+@@ -0,0 +1,23 @@
++//go:build !freebsd
++
++/*
++ * JuiceFS, Copyright 2020 Juicedata, Inc.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package fuse
++
++func sysctlProcessGroups(pid, gid uint32) []uint32 {
++	return []uint32{gid}
++}
+diff --git a/pkg/meta/base.go b/pkg/meta/base.go
+index 471c55d..17673d7 100644
+--- a/pkg/meta/base.go
++++ b/pkg/meta/base.go
+@@ -1378,7 +1378,7 @@ func (m *baseMeta) decodeDelayedSlices(buf []byte, ss *[]Slice) {
+ 
+ func clearSUGID(ctx Context, cur *Attr, set *Attr) {
+ 	switch runtime.GOOS {
+-	case "darwin":
++	case "darwin", "freebsd":
+ 		if ctx.Uid() != 0 {
+ 			// clear SUID and SGID
+ 			cur.Mode &= 01777
+@@ -1592,7 +1592,7 @@ func (m *baseMeta) allocateInodes() (freeID, error) {
+ }
+ 
+ func (m *baseMeta) inheritGid(ctx Context, _type uint8, parentGid uint32, parentMode uint16) uint32 {
+-	if ctx.Value(CtxKey("behavior")) == "Hadoop" || runtime.GOOS == "darwin" {
++	if ctx.Value(CtxKey("behavior")) == "Hadoop" || runtime.GOOS == "darwin" || runtime.GOOS == "freebsd" {
+ 		return parentGid
+ 	}
+ 	if runtime.GOOS == "linux" && parentMode&02000 != 0 {
+@@ -1602,7 +1602,7 @@ func (m *baseMeta) inheritGid(ctx Context, _type uint8, parentGid uint32, parent
+ }
+ 
+ func (m *baseMeta) inheritMode(ctx Context, _type uint8, parentGid uint32, parentMode, childMode uint16) uint16 {
+-	if ctx.Value(CtxKey("behavior")) == "Hadoop" || runtime.GOOS == "darwin" {
++	if ctx.Value(CtxKey("behavior")) == "Hadoop" || runtime.GOOS == "darwin" || runtime.GOOS == "freebsd" {
+ 		return childMode
+ 	}
+ 	if runtime.GOOS == "linux" && parentMode&02000 != 0 {
+diff --git a/pkg/meta/random_test.go b/pkg/meta/random_test.go
+index 4391ba3..153b3d9 100644
+--- a/pkg/meta/random_test.go
++++ b/pkg/meta/random_test.go
+@@ -231,7 +231,7 @@ func (m *fsMachine) create(_type uint8, parent Ino, name string, mode, umask uin
+ 		xattrs:  make(map[string][]byte),
+ 	}
+ 
+-	if runtime.GOOS == "darwin" {
++	if runtime.GOOS == "darwin" || runtime.GOOS == "freebsd" {
+ 		n.gid = p.gid
+ 	} else if runtime.GOOS == "linux" && p.mode&02000 != 0 {
+ 		n.gid = p.gid
+@@ -384,7 +384,7 @@ func (m *fsMachine) symlink(parent Ino, name string, inode Ino, target string) s
+ 	}
+ 
+ 	_type := TypeSymlink
+-	if runtime.GOOS == "darwin" {
++	if runtime.GOOS == "darwin" || runtime.GOOS == "freebsd" {
+ 		n.gid = p.gid
+ 	} else if runtime.GOOS == "linux" && p.mode&02000 != 0 {
+ 		n.gid = p.gid
+diff --git a/pkg/meta/utils_freebsd.go b/pkg/meta/utils_freebsd.go
+new file mode 100644
+index 0000000..5cccb70
+--- /dev/null
++++ b/pkg/meta/utils_freebsd.go
+@@ -0,0 +1,18 @@
++package meta
++
++import "syscall"
++
++const ENOATTR = syscall.ENOATTR
++const (
++	F_UNLCK = syscall.F_UNLCK
++	F_RDLCK = syscall.F_RDLCK
++	F_WRLCK = syscall.F_WRLCK
++)
++
++// FreeBSD has no setxattr flags (extattr_set_file always creates or replaces,
++// and its fusefs sends 0), so these are the values of the FUSE protocol.
++const (
++	XattrCreateOrReplace = 0
++	XattrCreate          = 1
++	XattrReplace         = 2
++)
+diff --git a/pkg/object/file_freebsd.go b/pkg/object/file_freebsd.go
+new file mode 100644
+index 0000000..950af85
+--- /dev/null
++++ b/pkg/object/file_freebsd.go
+@@ -0,0 +1,45 @@
++/*
++ * JuiceFS, Copyright 2025 Juicedata, Inc.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package object
++
++import (
++	"os"
++	"syscall"
++	"time"
++
++	"golang.org/x/sys/unix"
++)
++
++// nolint:unused
++func getAtime(fi os.FileInfo) time.Time {
++	if sst, ok := fi.Sys().(*syscall.Stat_t); ok {
++		return time.Unix(sst.Atimespec.Unix())
++	}
++	return fi.ModTime()
++}
++
++func lchtimes(name string, atime time.Time, mtime time.Time) error {
++	var ts = make([]unix.Timespec, 2)
++	// only change mtime
++	ts[0] = unix.Timespec{Sec: unix.UTIME_OMIT, Nsec: unix.UTIME_OMIT}
++	ts[1] = unix.NsecToTimespec(mtime.UnixNano())
++
++	if e := unix.UtimesNanoAt(unix.AT_FDCWD, name, ts, unix.AT_SYMLINK_NOFOLLOW); e != nil {
++		return &os.PathError{Op: "lchtimes", Path: name, Err: e}
++	}
++	return nil
++}
+diff --git a/pkg/utils/memusage.go b/pkg/utils/memusage.go
+index b86d5bb..e3f2fd2 100644
+--- a/pkg/utils/memusage.go
++++ b/pkg/utils/memusage.go
+@@ -22,6 +22,7 @@ package utils
+ import (
+ 	"bytes"
+ 	"os"
++	"runtime"
+ 	"strconv"
+ 	"syscall"
+ )
+@@ -40,7 +41,11 @@ func MemoryUsage() (virt, rss uint64) {
+ 	var ru syscall.Rusage
+ 	err = syscall.Getrusage(syscall.RUSAGE_SELF, &ru)
+ 	if err == nil {
+-		return uint64(ru.Maxrss), uint64(ru.Maxrss)
++		rss = uint64(ru.Maxrss)
++		if runtime.GOOS == "freebsd" {
++			rss *= 1024 // KiB; there is no /proc to ask for the current size
++		}
++		return rss, rss
+ 	}
+ 	return
+ }
+diff --git a/pkg/utils/utils_freebsd.go b/pkg/utils/utils_freebsd.go
+new file mode 100644
+index 0000000..93160c9
+--- /dev/null
++++ b/pkg/utils/utils_freebsd.go
+@@ -0,0 +1,40 @@
++/*
++ * JuiceFS, Copyright 2022 Juicedata, Inc.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package utils
++
++import (
++	"fmt"
++	"os/exec"
++)
++
++func GetKernelVersion() (major, minor int) { return }
++
++func GetSysInfo() string {
++	kernel, _ := GetKernelInfo()
++	osVersion, _ := exec.Command("freebsd-version", "-ku").Output()
++	return fmt.Sprintf(`
++Kernel: 
++%s
++OS: 
++%s`, kernel, osVersion)
++}
++
++func SetIOFlusher() {}
++
++func DisableTHP() {}
++
++func AdjustOOMKiller(score int) {}
+diff --git a/pkg/vfs/vfs.go b/pkg/vfs/vfs.go
+index 5ef373e..9f21437 100644
+--- a/pkg/vfs/vfs.go
++++ b/pkg/vfs/vfs.go
+@@ -372,6 +372,13 @@ func (v *VFS) Rename(ctx Context, parent Ino, name string, newparent Ino, newnam
+ 
+ 	var inode Ino
+ 	var attr = &Attr{}
++	// Linux and macOS refuse to move a directory below itself in the VFS;
++	// FreeBSD leaves that to the file system.
++	if runtime.GOOS == "freebsd" && parent != newparent {
++		if err = v.checkNotBelow(ctx, parent, name, newparent); err != 0 {
++			return
++		}
++	}
+ 	err = v.Meta.Rename(ctx, parent, name, newparent, newname, flags, &inode, attr)
+ 	if err == 0 {
+ 		v.invalidateDirHandle(parent, name, 0, nil)
+@@ -381,6 +388,31 @@ func (v *VFS) Rename(ctx Context, parent Ino, name string, newparent Ino, newnam
+ 	return
+ }
+ 
++// checkNotBelow returns EINVAL if dir is parent/name or lies below it. It is not
++// atomic with the rename: two clients moving two directories into each other at
++// the same moment are not caught.
++func (v *VFS) checkNotBelow(ctx Context, parent Ino, name string, dir Ino) syscall.Errno {
++	var src Ino
++	var attr Attr
++	if st := v.Meta.Lookup(ctx, parent, name, &src, &attr, false); st != 0 {
++		return st
++	}
++	if attr.Typ != meta.TypeDirectory {
++		return 0
++	}
++	for depth := 0; dir > rootID; depth++ {
++		if dir == src || depth > 10000 {
++			return syscall.EINVAL
++		}
++		var a Attr
++		if st := v.Meta.GetAttr(ctx, dir, &a); st != 0 {
++			return st
++		}
++		dir = a.Parent
++	}
++	return 0
++}
++
+ func (v *VFS) Link(ctx Context, ino Ino, newparent Ino, newname string) (entry *meta.Entry, err syscall.Errno) {
+ 	defer func() {
+ 		logit(ctx, "link", err, "(%d,%d,%s):%s", ino, newparent, newname, (*Entry)(entry))
+@@ -1139,7 +1171,7 @@ func (v *VFS) SetXattr(ctx Context, ino Ino, name string, value []byte, flags ui
+ 
+ func (v *VFS) GetXattr(ctx Context, ino Ino, name string, size uint32) (value []byte, err syscall.Errno) {
+ 	if !isXattrEnabled(v.Conf, name) {
+-		err = syscall.ENODATA
++		err = meta.ENOATTR
+ 		return
+ 	}
+ 
+diff --git a/pkg/vfs/vfs_test.go b/pkg/vfs/vfs_test.go
+index 082d19d..63fefc0 100644
+--- a/pkg/vfs/vfs_test.go
++++ b/pkg/vfs/vfs_test.go
+@@ -430,7 +430,7 @@ func TestVFSXattrs(t *testing.T) {
+ 	if _, e := v.GetXattr(ctx, ConfigInode, "test", 0); e != meta.ENOATTR {
+ 		t.Fatalf("getxattr not existed: %s", e)
+ 	}
+-	if _, e := v.GetXattr(ctx, fe.Inode, "system.posix_acl_access", 0); e != syscall.ENODATA {
++	if _, e := v.GetXattr(ctx, fe.Inode, "system.posix_acl_access", 0); e != meta.ENOATTR {
+ 		t.Fatalf("getxattr not existed: %s", e)
+ 	}
+ 	if v, e := v.ListXattr(ctx, ConfigInode, 0); e != meta.ENOATTR {

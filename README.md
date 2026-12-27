@@ -19,6 +19,7 @@ its own directory, its own licence files and its own manifest.
 | `nixfs-zfs` | Rust command (std only) | Create-only convergence of ZFS datasets against a declared catalog, and a catalog generator for live pools (`converge`, `catalog`, `nodes`), driven by the shared `zfs-policy.json`. Moved in from `corbet-nix/nixfs-corbet-ch/tools/nixfs-zfs/` (plus `lib/zfs-policy.json`) | [`nixfs-zfs/`](nixfs-zfs/) (`src/`, `tests/`, `zfs-policy.json`) | the `czfs` release ships its static binary and its policy file beside `czfs`; `corbet-nix/nixfs` fetches the binary by version and checksum and checks that its own copy of the policy is the released one |
 | `csrm` | Rust workspace: the library `csrm-ledger` and the command `csrm` | Storage resource management: collects how full each provider account is, projects it, and prints the eviction plan in a declared order (dry run only: it deletes nothing). `csrm-ledger` is the account ledger with one holder per account | [`csrm/`](csrm/) (`crates/`, `examples/`) | `corbet-nix/nixstorage` deploys a package the deploying repository hands it; `csrm-ledger` is a Cargo dependency of its users |
 | `sync` | bash scripts | Parameterized Syncthing pre-seed and verify helpers: a LAN-guarded first copy (`sync-preseed`, `rsync -a` at idle I/O, never deletes) and an equality proof (`sync-verify`: tree, content sample and mesh over the unix-socket REST API). No host, user or path is defaulted. Moved in from the `tools/` of the configuration repository with every machine-specific default removed | [`sync/`](sync/) (`bin/`, `tests/`) | used by hand on the machines that hold the folders; no release |
+| `juicefs-freebsd` | build recipe (shell) | The package `juicefs-corbet` for FreeBSD 15.2 aarch64: JuiceFS 1.4.2 with our patches (`--staging-dir`, FreeBSD support, `umount --flush` fixes, cache directory recovery, opt-in `JFS_CACHE_IO_TIMEOUT`, and upstream #7768) and the patched `juicedata/go-fuse` fork, cross-built on Linux (`CGO_ENABLED=1`) against FreeBSD base only; binary and licence texts only, no service or account | [`juicefs-freebsd/`](juicefs-freebsd/) | the FreeBSD package consumer installs `juicefs-corbet` from the release `.pkg` |
 
 ## History
 
@@ -63,11 +64,11 @@ are never edited by hand):
 | `csrm` | `cargo fmt`, `cargo clippy` and `cargo test` of the workspace; `cargo deny check advisories` of its lock file (never cached) |
 | `sync` | `bash sync/tests/run.sh` (stubbed `ip`, `ssh`, `rsync` and `curl`; offline) |
 
-`cswd`, `czfs`, `cjfs` and `csrm` have releases. They are built when dispatched, never on a commit:
+`cswd`, `czfs`, `cjfs`, `csrm` and `juicefs-corbet` have releases. They are built when dispatched, never on a commit:
 `swfs-tool` as one static x86_64 Linux binary and the SeaweedFS archive with our patches, `czfs` as one
-static x86_64 Linux binary (with `nixfs-zfs` as a second static binary of the same release, and its `zfs-policy.json` as a file beside it) and its `contrib/` tarball, `cjfs` as a tarball of the `cjfs-check-options` script with its licence files, `csrm` as one static x86_64 Linux binary, each plus `SHA256SUMS`. A release is tagged `<program>-v<version>`, the version being the one in
+static x86_64 Linux binary (with `nixfs-zfs` as a second static binary of the same release, and its `zfs-policy.json` as a file beside it) and its `contrib/` tarball, `cjfs` as a tarball of the `cjfs-check-options` script with its licence files, `csrm` as one static x86_64 Linux binary, `juicefs-corbet` as a FreeBSD 15.2 aarch64 `.pkg` (binary and licence texts only), each plus `SHA256SUMS`. A release is tagged `<program>-v<version>`, the version being the one in
 the program's `Cargo.toml` (`cswd/tools/swfs-tool/Cargo.toml`, `czfs/Cargo.toml`,
-`cjfs/package.json`). The collections
+`cjfs/package.json`, `juicefs-freebsd/package.json`). The collections
 are not published to a registry; they are installed from a git commit:
 
 ```sh
@@ -79,5 +80,6 @@ ansible-galaxy collection install 'git+https://git.corbet.ch/corbet-infra/chqf.g
 
 The packages do not share one licence, so there is no licence file at the root. Each package states its
 terms in its own directory: `czfs/`, `gvfs-hide-mounts/` and `nixfs-zfs/` are LGPL-3.0-only with the LGPL-3.0
-linking exception (`LICENSE`, `LICENSE.md`, `LICENSES/`); `crfs/`, `cswd/`, `cvgw/` and `sync/` are the same
-(`LICENSE`, `LICENSES/`); `cjfs/` is LGPL-3.0-or-later (`LICENSE`, with the GPL text in `COPYING`).
+linking exception (`LICENSE`, `LICENSE.md`, `LICENSES/`); `crfs/`, `cswd/`, `cvgw/`, `sync/` and the recipe in `juicefs-freebsd/` are the same
+(`LICENSE`, `LICENSES/`); `cjfs/` is LGPL-3.0-or-later (`LICENSE`, with the GPL text in `COPYING`). The patches in
+`juicefs-freebsd/patches/` have the licence of what they change, named in each: JuiceFS Apache-2.0, `go-fuse` BSD-3-Clause.

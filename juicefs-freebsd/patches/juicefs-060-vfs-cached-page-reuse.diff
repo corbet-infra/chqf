@@ -1,0 +1,617 @@
+Reason: Backport upstream JuiceFS #7768 (commit 390174469b70, vfs: replace read pages before rereading) plus regression test so an overwrite during an object-storage read does not mutate a cached page shared with another block reader.
+Licence: Apache-2.0, as the upstream project. Upstream #7768 plus our regression test.
+
+diff --git a/pkg/vfs/cached_page_reuse_test.go b/pkg/vfs/cached_page_reuse_test.go
+new file mode 100644
+index 0000000..e98023f
+--- /dev/null
++++ b/pkg/vfs/cached_page_reuse_test.go
+@@ -0,0 +1,135 @@
++//go:build !windows
++
++package vfs
++
++import (
++	"bytes"
++	"context"
++	"fmt"
++	"io"
++	"os"
++	"path/filepath"
++	"sync/atomic"
++	"syscall"
++	"testing"
++	"time"
++
++	"github.com/juicedata/juicefs/pkg/chunk"
++	"github.com/juicedata/juicefs/pkg/meta"
++	"github.com/juicedata/juicefs/pkg/object"
++	"github.com/prometheus/client_golang/prometheus"
++	"github.com/stretchr/testify/require"
++)
++
++// slowGet holds the first GET of a full block until release is closed.
++type slowGet struct {
++	object.ObjectStorage
++	armed            atomic.Bool
++	entered, release chan struct{}
++}
++
++func (s *slowGet) Get(ctx context.Context, key string, off, limit int64, getters ...object.AttrGetter) (io.ReadCloser, error) {
++	if s.armed.CompareAndSwap(true, false) {
++		close(s.entered)
++		<-s.release
++	}
++	return s.ObjectStorage.Get(ctx, key, off, limit, getters...)
++}
++
++// A file is overwritten while its block is being fetched: the reader is refreshed
++// into the same buffer. The block that goes into the cache under the old key must
++// not change with it, or everything else that uses the block (here a copy made
++// with copy_file_range) reads the new bytes.
++func TestCachedBlockNotChangedByReaderRefresh(t *testing.T) {
++	for _, kind := range []string{"memory", "disk"} {
++		t.Run(kind, func(t *testing.T) {
++			const bs = 4 << 20
++			dir := "memory"
++			if kind == "disk" {
++				dir = t.TempDir()
++			}
++			m := meta.NewClient("memkv://", meta.DefaultConf())
++			format := &meta.Format{Name: "test", Storage: "mem", BlockSize: bs >> 10}
++			require.NoError(t, m.Init(format, true))
++			chunkConf := chunk.Config{
++				BlockSize: bs, Compress: "none", MaxUpload: 2, MaxDownload: 10, BufferSize: 300 << 20,
++				CacheSize: 200 << 20, CacheDir: dir, CacheFullBlock: true, FreeSpace: 0.0001,
++				CacheScanInterval: -1, CacheChecksum: "full", CacheEviction: "none",
++				GetTimeout: time.Minute, PutTimeout: time.Minute,
++			}
++			mem, err := object.CreateStorage("mem", "", "", "", "")
++			require.NoError(t, err)
++			blob := &slowGet{ObjectStorage: mem, entered: make(chan struct{}), release: make(chan struct{})}
++			reg := prometheus.NewRegistry()
++			store := chunk.NewCachedStore(blob, chunkConf, reg)
++			conf := &Config{Meta: meta.DefaultConf(), Format: *format, Chunk: &chunkConf, FuseOpts: &FuseOptions{}}
++			v := NewVFS(conf, m, store, reg, reg)
++			ctx := NewLogContext(meta.NewContext(1, 0, []uint32{0}))
++
++			create := func(name string) (Ino, uint64) {
++				e, fh, st := v.Create(ctx, 1, name, 0644, 0, syscall.O_RDWR)
++				require.Zero(t, st)
++				// open files keep read buffers, which are counted globally
++				t.Cleanup(func() { v.Release(ctx, e.Inode, fh) })
++				return e.Inode, fh
++			}
++			write := func(ino Ino, fh uint64, data []byte) {
++				require.Zero(t, v.Write(ctx, ino, data, 0, fh))
++				require.Zero(t, v.Flush(ctx, ino, fh, 0))
++			}
++			read := func(ino Ino, fh uint64) []byte {
++				buf := make([]byte, bs)
++				n, st := v.Read(ctx, ino, buf, 0, fh)
++				require.Zero(t, st)
++				return buf[:n]
++			}
++			old := bytes.Repeat([]byte{'a'}, bs)
++			a, afh := create("a")
++			write(a, afh, old)
++			b, bfh := create("b")
++			n, st := v.CopyFileRange(ctx, a, afh, 0, b, bfh, 0, bs, 0)
++			require.Zero(t, st)
++			require.EqualValues(t, bs, n)
++			var slices []meta.Slice
++			require.Zero(t, m.Read(ctx, b, 0, &slices))
++			require.Len(t, slices, 1)
++
++			// Disk cache: its write of the old block waits on a FIFO, which also
++			// receives exactly what the cache file would hold.
++			var fifo string
++			if kind == "disk" {
++				id := slices[0].Id
++				fifo = filepath.Join(dir, "raw", "chunks", fmt.Sprint(id/1000/1000), fmt.Sprint(id/1000), fmt.Sprintf("%d_0_%d.tmp", id, bs))
++				require.NoError(t, os.MkdirAll(filepath.Dir(fifo), 0700))
++				require.NoError(t, syscall.Mkfifo(fifo, 0600))
++			}
++
++			_, rfh, st2 := v.Open(ctx, a, syscall.O_RDONLY)
++			require.Zero(t, st2)
++			t.Cleanup(func() { v.Release(ctx, a, rfh) })
++			blob.armed.Store(true)
++			done := make(chan struct{})
++			go func() {
++				defer close(done)
++				read(a, rfh)
++			}()
++			<-blob.entered
++			write(a, afh, bytes.Repeat([]byte{'b'}, 4096))
++			close(blob.release)
++			<-done
++
++			got := read(b, bfh)
++			require.Equal(t, 0, bytes.Count(got, []byte{'b'}), "the copy reads bytes written to the original later")
++			require.Equal(t, old, got)
++
++			if kind == "disk" {
++				f, err := os.OpenFile(fifo, os.O_RDONLY, 0)
++				require.NoError(t, err)
++				cached, err := io.ReadAll(f)
++				require.NoError(t, err)
++				require.NoError(t, f.Close())
++				require.Equal(t, 0, bytes.Count(cached[:bs], []byte{'b'}), "wrong bytes written to the cache file")
++			}
++		})
++	}
++}
+diff --git a/pkg/vfs/reader.go b/pkg/vfs/reader.go
+index bfee3ce..50b3030 100644
+--- a/pkg/vfs/reader.go
++++ b/pkg/vfs/reader.go
+@@ -97,6 +97,7 @@ type sliceReader struct {
+ 	block      *frange
+ 	state      sstate
+ 	page       *chunk.Page
++	pageUsed   bool
+ 	indx       uint32
+ 	currentPos uint32
+ 	lastAccess time.Time
+@@ -193,15 +194,24 @@ func (s *sliceReader) run() {
+ 	s.currentPos = 0
+ 	if s.block.off > length {
+ 		s.block.len = 0
+-		s.state = READY
+-		s.done(0, 0)
+ 	} else if s.block.end() > length {
+ 		s.block.len = length - s.block.off
+ 	}
+ 	need := s.block.len
+-	f.Unlock()
++	if need == 0 {
++		s.state = READY
++		s.done(0, 0)
++	}
++	if s.pageUsed {
++		// The previous page may still be held by the cache or an unfinished read.
++		old := s.page
++		s.page = chunk.NewOffPage(len(old.Data))
++		old.Release()
++	}
+ 
+ 	p := s.page.Slice(0, int(need))
++	s.pageUsed = true
++	f.Unlock()
+ 	defer p.Release()
+ 	var n int
+ 
+@@ -239,6 +249,7 @@ func (s *sliceReader) invalidate() {
+ 		// TODO cancel ongoing read
+ 	case READY:
+ 		if s.refs > 0 {
++			s.currentPos = 0
+ 			s.state = NEW
+ 			go s.run()
+ 		} else {
+@@ -591,17 +602,22 @@ func (f *fileReader) shouldStop() bool {
+ 
+ func (f *fileReader) waitForIO(ctx meta.Context, reqs []*req, buf []byte) (int, syscall.Errno) {
+ 	start := time.Now()
+-	for _, req := range reqs {
+-		s := req.s
+-		for s.state != READY && uint64(s.currentPos) < s.block.len {
+-			if s.cond.WaitWithTimeout(time.Second) {
+-				if ctx.Canceled() {
+-					logger.Warnf("read %d interrupted after %s", f.inode, time.Since(start))
+-					return 0, syscall.EINTR
++	// Recheck all requests after any wait: a ready slice may be refreshed while the lock is released.
++	for waited := true; waited; {
++		waited = false
++		for _, req := range reqs {
++			s := req.s
++			for s.state != READY && uint64(s.currentPos) < s.block.len {
++				waited = true
++				if s.cond.WaitWithTimeout(time.Second) {
++					if ctx.Canceled() {
++						logger.Warnf("read %d interrupted after %s", f.inode, time.Since(start))
++						return 0, syscall.EINTR
++					}
++				}
++				if f.shouldStop() {
++					return 0, f.err
+ 				}
+-			}
+-			if f.shouldStop() {
+-				return 0, f.err
+ 			}
+ 		}
+ 	}
+diff --git a/pkg/vfs/reader_test.go b/pkg/vfs/reader_test.go
+new file mode 100644
+index 0000000..b631742
+--- /dev/null
++++ b/pkg/vfs/reader_test.go
+@@ -0,0 +1,386 @@
++/*
++ * JuiceFS, Copyright 2026 Juicedata, Inc.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package vfs
++
++import (
++	"bytes"
++	"context"
++	"io"
++	"sync"
++	"sync/atomic"
++	"syscall"
++	"testing"
++	"time"
++
++	"github.com/juicedata/juicefs/pkg/chunk"
++	"github.com/juicedata/juicefs/pkg/meta"
++	"github.com/juicedata/juicefs/pkg/object"
++	"github.com/juicedata/juicefs/pkg/utils"
++	"github.com/stretchr/testify/require"
++)
++
++const readerRefreshSize = 64 << 10
++
++type readerRefreshMeta struct {
++	meta.Meta
++	updated atomic.Bool
++}
++
++func (m *readerRefreshMeta) Read(ctx meta.Context, ino meta.Ino, index uint32, slices *[]meta.Slice) syscall.Errno {
++	id := uint64(1)
++	if ino == 10 && m.updated.Load() {
++		id = 2
++	}
++	*slices = []meta.Slice{{Id: id, Size: readerRefreshSize, Len: readerRefreshSize}}
++	return 0
++}
++
++type readerRefreshStorage struct {
++	object.ObjectStorage
++	entered chan struct{}
++	resume  chan struct{}
++	oldGets atomic.Int32
++}
++
++func (s *readerRefreshStorage) Get(ctx context.Context, key string, off, limit int64, getters ...object.AttrGetter) (io.ReadCloser, error) {
++	if key == "chunks/0/0/1_0_65536" && s.oldGets.Add(1) == 1 {
++		close(s.entered)
++		select {
++		case <-s.resume:
++		case <-ctx.Done():
++			return nil, ctx.Err()
++		}
++	}
++	return s.ObjectStorage.Get(ctx, key, off, limit, getters...)
++}
++
++// Inodes 10 and 11 initially share slice 1, as after clone/copy_file_range.
++// Updating inode 10's metadata while its old GET is in flight forces VFS to
++// refresh the in-flight reader. Inode 11 must retain 'a'.
++func TestReaderRefreshKeepsSharedSliceUnchanged(t *testing.T) {
++	blob, err := object.CreateStorage("mem", "", "", "", "")
++	if err != nil {
++		t.Fatal(err)
++	}
++	oldData := bytes.Repeat([]byte{'a'}, readerRefreshSize)
++	newData := bytes.Repeat([]byte{'b'}, readerRefreshSize)
++	ctx := context.Background()
++	for key, data := range map[string][]byte{
++		"chunks/0/0/1_0_65536": oldData,
++		"chunks/0/0/2_0_65536": newData,
++	} {
++		if err := blob.Put(ctx, key, bytes.NewReader(data)); err != nil {
++			t.Fatal(err)
++		}
++	}
++	gate := &readerRefreshStorage{ObjectStorage: blob, entered: make(chan struct{}), resume: make(chan struct{})}
++	m := &readerRefreshMeta{}
++	conf := &Config{Meta: meta.DefaultConf(), Chunk: &chunk.Config{
++		BlockSize: 4 << 20, Compress: "none", MaxUpload: 2, MaxDownload: 16,
++		BufferSize: 30 << 20, CacheSize: 1 << 20, CacheDir: "memory", CacheFullBlock: true,
++	}}
++	store := chunk.NewCachedStore(gate, *conf.Chunk, nil)
++	r := &dataReader{m: m, store: store, files: make(map[Ino]*fileReader),
++		blockSize: uint64(conf.Chunk.BlockSize), bufferSize: int64(conf.Chunk.BufferSize),
++		maxRequests: 1, maxRetries: 3}
++	a := r.Open(10, readerRefreshSize)
++	b := r.Open(11, readerRefreshSize)
++	type result struct {
++		n   int
++		err syscall.Errno
++	}
++	gotA := make([]byte, readerRefreshSize)
++	done := make(chan result, 1)
++	readDone := make(chan struct{})
++	t.Cleanup(func() {
++		defer store.EvictCache(1, readerRefreshSize)
++		defer store.EvictCache(2, readerRefreshSize)
++		select {
++		case <-gate.resume:
++		default:
++			close(gate.resume)
++		}
++		a.Close(meta.Background())
++		b.Close(meta.Background())
++		awaitReaderTest(t, readDone)
++	})
++	go func() {
++		defer close(readDone)
++		n, err := a.Read(meta.Background(), 0, gotA)
++		done <- result{n, err}
++	}()
++	select {
++	case <-gate.entered:
++	case <-time.After(5 * time.Second):
++		t.Fatal("old slice GET did not start")
++	}
++	m.updated.Store(true)
++	r.Invalidate(10, 0, readerRefreshSize)
++	close(gate.resume)
++	select {
++	case result := <-done:
++		if result.err != 0 || result.n != readerRefreshSize || !bytes.Equal(gotA, newData) {
++			t.Fatalf("refreshed source: n=%d err=%s matches new data=%v", result.n, result.err, bytes.Equal(gotA, newData))
++		}
++	case <-time.After(5 * time.Second):
++		t.Fatal("refreshed source read did not complete")
++	}
++	gotB := make([]byte, readerRefreshSize)
++	n, eno := b.Read(meta.Background(), 0, gotB)
++	if eno != 0 || n != readerRefreshSize {
++		t.Fatalf("shared file read: n=%d err=%s", n, eno)
++	}
++	if !bytes.Equal(gotB, oldData) {
++		t.Fatalf("shared file expected old 'a', got first byte %q; old object GETs=%d", gotB[0], gate.oldGets.Load())
++	}
++	if gate.oldGets.Load() != 1 {
++		t.Fatalf("expected shared file to use cached old slice, GETs=%d", gate.oldGets.Load())
++	}
++}
++
++type readerTestMeta struct {
++	meta.Meta
++	read func() ([]meta.Slice, syscall.Errno)
++}
++
++func (m *readerTestMeta) Read(_ meta.Context, _ meta.Ino, _ uint32, slices *[]meta.Slice) syscall.Errno {
++	var err syscall.Errno
++	*slices, err = m.read()
++	return err
++}
++
++func (m *readerTestMeta) InvalidateChunkCache(meta.Context, meta.Ino, uint32) syscall.Errno {
++	return 0
++}
++
++type readerTestStore struct {
++	chunk.ChunkStore
++	read func(*chunk.Page, int) (int, error)
++}
++
++func (s *readerTestStore) NewReader(uint64, int) chunk.Reader { return s }
++
++func (s *readerTestStore) ReadAt(_ context.Context, p *chunk.Page, off int) (int, error) {
++	return s.read(p, off)
++}
++
++type readerTestGate struct {
++	entered chan struct{}
++	resume  chan struct{}
++	once    sync.Once
++}
++
++func newReaderTestGate(t *testing.T) *readerTestGate {
++	g := &readerTestGate{entered: make(chan struct{}), resume: make(chan struct{})}
++	t.Cleanup(g.open)
++	return g
++}
++
++func (g *readerTestGate) block() {
++	close(g.entered)
++	<-g.resume
++}
++
++func (g *readerTestGate) open() { g.once.Do(func() { close(g.resume) }) }
++
++func awaitReaderTest(t *testing.T, done <-chan struct{}) {
++	t.Helper()
++	select {
++	case <-done:
++	case <-time.After(5 * time.Second):
++		t.Fatal("timed out waiting for reader")
++	}
++}
++
++const readerTestSize = 4096
++
++func readerTestSlices() []meta.Slice {
++	return []meta.Slice{{Id: 1, Size: readerTestSize, Len: readerTestSize}}
++}
++
++func newReaderTestFile(t *testing.T, m *readerTestMeta, store chunk.ChunkStore, length uint64) (*fileReader, func()) {
++	t.Helper()
++	r := &dataReader{m: m, store: store, files: make(map[Ino]*fileReader),
++		blockSize: readerTestSize, bufferSize: 64 << 20, maxRequests: 1, maxRetries: 3}
++	f := r.Open(10, length).(*fileReader)
++	var once sync.Once
++	closeFile := func() { once.Do(func() { f.Close(meta.Background()) }) }
++	t.Cleanup(closeFile)
++	return f, closeFile
++}
++
++func startReaderTestSlice(f *fileReader, off uint64) *sliceReader {
++	f.Lock()
++	defer f.Unlock()
++	return f.newSlice(&frange{off, readerTestSize})
++}
++
++func awaitReaderTestSlice(t *testing.T, f *fileReader, s *sliceReader) {
++	t.Helper()
++	f.Lock()
++	defer f.Unlock()
++	for s.state != READY {
++		require.Zero(t, f.err)
++		if s.cond.WaitWithTimeout(5*time.Second) && s.state != READY {
++			t.Fatalf("reader did not become ready: %s", s.state)
++		}
++	}
++}
++
++func TestReaderRetryIgnoresTimedOutWrite(t *testing.T) {
++	late := newReaderTestGate(t)
++	lateDone := make(chan struct{})
++	var calls atomic.Int32
++	m := &readerTestMeta{read: func() ([]meta.Slice, syscall.Errno) { return readerTestSlices(), 0 }}
++	store := &readerTestStore{read: func(p *chunk.Page, _ int) (int, error) {
++		if calls.Add(1) == 1 {
++			p.Acquire() // the timed-out GET keeps writing after load returns
++			go func() {
++				defer close(lateDone)
++				late.block()
++				copy(p.Data, bytes.Repeat([]byte{'c'}, len(p.Data)))
++				p.Release()
++			}()
++			return 0, utils.ErrFuncTimeout
++		}
++		copy(p.Data, bytes.Repeat([]byte{'b'}, len(p.Data)))
++		return len(p.Data), nil
++	}}
++	before := readBufferUsed.Load()
++	f, closeFile := newReaderTestFile(t, m, store, readerTestSize)
++	s := startReaderTestSlice(f, 0)
++	awaitReaderTestSlice(t, f, s)
++	late.open()
++	awaitReaderTest(t, lateDone)
++	f.Lock()
++	data := bytes.Clone(s.page.Data)
++	f.Unlock()
++	require.Equal(t, bytes.Repeat([]byte{'b'}, readerTestSize), data)
++	require.Equal(t, before+readerTestSize, readBufferUsed.Load())
++	closeFile()
++	require.Equal(t, before, readBufferUsed.Load())
++}
++
++// Readers arriving while a READY slice refreshes its metadata must not see the old data.
++func TestReaderReadyInvalidationWaitsForRefresh(t *testing.T) {
++	refresh := newReaderTestGate(t)
++	var metaCalls, dataCalls atomic.Int32
++	m := &readerTestMeta{read: func() ([]meta.Slice, syscall.Errno) {
++		if metaCalls.Add(1) == 2 {
++			refresh.block()
++		}
++		return readerTestSlices(), 0
++	}}
++	store := &readerTestStore{read: func(p *chunk.Page, _ int) (int, error) {
++		value := byte('a')
++		if dataCalls.Add(1) > 1 {
++			value = 'b'
++		}
++		copy(p.Data, bytes.Repeat([]byte{value}, len(p.Data)))
++		return len(p.Data), nil
++	}}
++	f, _ := newReaderTestFile(t, m, store, readerTestSize)
++	s := startReaderTestSlice(f, 0)
++	awaitReaderTestSlice(t, f, s)
++	f.Lock()
++	s.refs++
++	s.invalidate()
++	f.Unlock()
++	t.Cleanup(func() { f.Lock(); s.refs--; f.Unlock() })
++	awaitReaderTest(t, refresh.entered)
++	buf := make([]byte, readerTestSize)
++	done := make(chan struct{})
++	var n int
++	var err syscall.Errno
++	go func() {
++		f.Lock()
++		n, err = f.waitForIO(meta.Background(), []*req{{frange{0, readerTestSize}, s}}, buf)
++		f.Unlock()
++		close(done)
++	}()
++	select {
++	case <-done:
++		t.Fatal("waitForIO returned before the refresh completed")
++	case <-time.After(100 * time.Millisecond):
++	}
++	refresh.open()
++	awaitReaderTest(t, done)
++	require.Zero(t, err)
++	require.Equal(t, readerTestSize, n)
++	require.Equal(t, bytes.Repeat([]byte{'b'}, readerTestSize), buf)
++}
++
++// A ready slice refreshed while waitForIO waits for a later slice must be waited for again.
++func TestReaderWaitForIORechecksRefreshedSlice(t *testing.T) {
++	refresh, second := newReaderTestGate(t), newReaderTestGate(t)
++	var firstCalls atomic.Int32
++	m := &readerTestMeta{read: func() ([]meta.Slice, syscall.Errno) {
++		return []meta.Slice{{Id: 1, Size: 2 * readerTestSize, Len: 2 * readerTestSize}}, 0
++	}}
++	store := &readerTestStore{read: func(p *chunk.Page, off int) (int, error) {
++		value := byte('c')
++		if off < readerTestSize {
++			value = 'a'
++			if firstCalls.Add(1) > 1 {
++				refresh.block()
++				value = 'b'
++			}
++		} else {
++			second.block()
++		}
++		copy(p.Data, bytes.Repeat([]byte{value}, len(p.Data)))
++		return len(p.Data), nil
++	}}
++	f, _ := newReaderTestFile(t, m, store, 2*readerTestSize)
++	s1 := startReaderTestSlice(f, 0)
++	awaitReaderTestSlice(t, f, s1)
++	s2 := startReaderTestSlice(f, readerTestSize)
++	awaitReaderTest(t, second.entered)
++	f.Lock()
++	s1.refs++
++	s2.refs++
++	f.Unlock()
++	t.Cleanup(func() { f.Lock(); s1.refs--; s2.refs--; f.Unlock() })
++
++	buf := make([]byte, 2*readerTestSize)
++	started, done := make(chan struct{}), make(chan struct{})
++	var n int
++	var err syscall.Errno
++	go func() {
++		f.Lock()
++		close(started)
++		n, err = f.waitForIO(meta.Background(), []*req{{frange{0, readerTestSize}, s1}, {frange{0, readerTestSize}, s2}}, buf)
++		f.Unlock()
++		close(done)
++	}()
++	awaitReaderTest(t, started)
++	f.Lock() // acquired only after waitForIO passes s1 and waits for s2
++	s1.invalidate()
++	f.Unlock()
++	awaitReaderTest(t, refresh.entered)
++	second.open()
++	select {
++	case <-done:
++		t.Fatal("waitForIO returned before the refreshed slice was ready")
++	case <-time.After(100 * time.Millisecond):
++	}
++	refresh.open()
++	awaitReaderTest(t, done)
++	require.Zero(t, err)
++	require.Equal(t, 2*readerTestSize, n)
++	require.Equal(t, append(bytes.Repeat([]byte{'b'}, readerTestSize), bytes.Repeat([]byte{'c'}, readerTestSize)...), buf)
++}

@@ -42,3 +42,15 @@ build = ["ccid", "check", "--repo", ".", "--check", "csrm-release-build"]
 
 [program.artifacts]
 linux-x86_64 = ["csrm-v{version}-x86_64-unknown-linux-musl"]
+
+# JuiceFS 1.4.2 for FreeBSD (juicefs-freebsd/). No linux-x86_64 file, so `supported`.
+[[program]]
+name = "juicefs-corbet"
+kind = "binary"
+product = true
+version = "juicefs-freebsd/package.json"
+supported = ["freebsd-aarch64"]
+build = ["ccid", "check", "--repo", ".", "--check", "juicefs-corbet-release-build"]
+
+[program.artifacts]
+freebsd-aarch64 = "juicefs-corbet-v{version}-aarch64-freebsd.pkg"

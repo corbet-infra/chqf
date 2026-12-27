@@ -1,0 +1,641 @@
+Reason: Add --staging-dir to restrict writeback staging blocks to one chosen directory in --cache-dir, keeping read-only cache directories disposable while staging stays on a safe disk.
+Licence: Apache-2.0, as the upstream project. Ours.
+
+diff --git a/cmd/flags.go b/cmd/flags.go
+index 58a9988..982b637 100644
+--- a/cmd/flags.go
++++ b/cmd/flags.go
+@@ -231,6 +231,10 @@ func dataCacheFlags() []cli.Flag {
+ 			Value: defaultCacheDir,
+ 			Usage: "directory paths of local cache, use colon to separate multiple paths",
+ 		},
++		&cli.StringFlag{
++			Name:  "staging-dir",
++			Usage: "directory path for writeback staging blocks, must be one of the paths in --cache-dir",
++		},
+ 		&cli.StringFlag{
+ 			Name:  "cache-mode",
+ 			Value: "0600", // only owner can read/write cache
+diff --git a/cmd/flags_test.go b/cmd/flags_test.go
+index f1c0090..86e8b48 100644
+--- a/cmd/flags_test.go
++++ b/cmd/flags_test.go
+@@ -2,6 +2,7 @@ package cmd
+ 
+ import (
+ 	"github.com/juicedata/juicefs/pkg/utils"
++	"github.com/urfave/cli/v2"
+ 	"testing"
+ 	"time"
+ 
+@@ -54,3 +55,13 @@ func Test_duration(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestStagingDirFlag(t *testing.T) {
++	for _, f := range dataCacheFlags() {
++		if sf, ok := f.(*cli.StringFlag); ok && sf.Name == "staging-dir" {
++			assert.Equal(t, "", sf.Value)
++			return
++		}
++	}
++	t.Fatalf("expected --staging-dir flag in dataCacheFlags")
++}
+diff --git a/cmd/mount.go b/cmd/mount.go
+index 864cdf3..0d51944 100644
+--- a/cmd/mount.go
++++ b/cmd/mount.go
+@@ -231,6 +231,14 @@ func cacheDirPathToAbs(c *cli.Context) {
+ 				}
+ 			}
+ 		}
++		if sd := c.String("staging-dir"); sd != "" {
++			abs := relPathToAbs([]string{sd})[0]
++			for i, a := range os.Args {
++				if a == sd && i > 0 && os.Args[i-1] == "--staging-dir" || a == "--staging-dir="+sd {
++					os.Args[i] = a[:len(a)-len(sd)] + abs
++				}
++			}
++		}
+ 	}
+ 
+ 	if rpAcLog := c.String("access-log"); rpAcLog != "" {
+@@ -395,6 +403,7 @@ func getChunkConf(c *cli.Context, format *meta.Format) *chunk.Config {
+ 		UploadHours:            c.String("upload-hours"),
+ 
+ 		CacheDir:          c.String("cache-dir"),
++		StagingDir:        c.String("staging-dir"),
+ 		CacheSize:         utils.ParseBytes(c, "cache-size", 'M'),
+ 		CacheItems:        c.Int64("cache-items"),
+ 		FreeSpace:         float32(c.Float64("free-space-ratio")),
+@@ -610,6 +619,9 @@ func mount(c *cli.Context) error {
+ 	}
+ 
+ 	chunkConf := getChunkConf(c, format)
++	if err = chunkConf.ValidateStagingDir(); err != nil {
++		return err
++	}
+ 	vfsConf := getVfsConf(c, metaConf, format, chunkConf)
+ 	setFuseOption(c, format, vfsConf)
+ 	if stage == 0 || stage == 3 {
+diff --git a/docs/en/guide/cache.md b/docs/en/guide/cache.md
+index 7cada19..c0cc5be 100644
+--- a/docs/en/guide/cache.md
++++ b/docs/en/guide/cache.md
+@@ -287,3 +287,5 @@ sudo juicefs mount --cache-dir ~/jfscache:/mnt/jfscache:/dev/shm/jfscache redis:
+ When multiple cache directories are set, or multiple devices are used as cache disks, the `--cache-size` option represents the total size of data in all cache directories. The client will use the hash strategy to evenly write data to each cache path, and cannot perform special tuning for multiple cache disks with different capacities or performances.
+ 
+ Therefore, it is recommended that the available space of different cache directories/cache disks be consistent, otherwise it may cause the situation that the space of a certain cache directory cannot be fully utilized. For example, `--cache-dir` is `/data1:/data2`, where `/data1` has a free space of 1GiB, `/data2` has a free space of 2GiB, `--cache-size` is 3GiB, `--free-space-ratio` is 0.1. Because the cache write strategy is to write evenly, the maximum space allocated to each cache directory is `3GiB / 2 = 1.5GiB`, resulting in a maximum of 1.5GiB cache space in the `/data2` directory instead of `2GiB * 0.9 = 1.8GiB`.
++
++When `--writeback` is enabled with multiple cache directories, `--staging-dir` restricts writeback staging blocks to one of the directories listed in `--cache-dir` (mounting fails otherwise). If the chosen staging directory is unavailable or fails, blocks are uploaded directly to object storage rather than staged in another directory. Staged blocks left in other directories from an earlier run without `--staging-dir` are still scanned, uploaded, and removed on startup.
+diff --git a/pkg/chunk/cached_store.go b/pkg/chunk/cached_store.go
+index accb7e0..83f8fdc 100644
+--- a/pkg/chunk/cached_store.go
++++ b/pkg/chunk/cached_store.go
+@@ -527,6 +527,7 @@ func (s *wSlice) Abort() {
+ // Config contains options for cachedStore
+ type Config struct {
+ 	CacheDir               string
++	StagingDir             string
+ 	CacheMode              os.FileMode
+ 	CacheSize              uint64
+ 	CacheItems             int64
+@@ -592,6 +593,9 @@ func (c *Config) SelfCheck(uuid string) {
+ 			ds[i] = filepath.Join(ds[i], uuid)
+ 		}
+ 		c.CacheDir = strings.Join(ds, string(os.PathListSeparator))
++		if sd := strings.TrimSpace(c.StagingDir); sd != "" {
++			c.StagingDir = filepath.Join(sd, uuid)
++		}
+ 		if cs := []string{CsNone, CsFull, CsShrink, CsExtend}; !utils.StringContains(cs, c.CacheChecksum) {
+ 			logger.Warnf("verify-cache-checksum should be one of %v", cs)
+ 			c.CacheChecksum = CsExtend
+@@ -663,6 +667,27 @@ func (c *Config) CacheEnabled() bool {
+ 	return c.CacheSize > 0
+ }
+ 
++func (c *Config) ValidateStagingDir() error {
++	if c.StagingDir == "" {
++		return nil
++	}
++	if !c.CacheEnabled() || c.CacheDir == "memory" {
++		return fmt.Errorf("--staging-dir %q requires disk cache", c.StagingDir)
++	}
++	if want := cleanCacheDir(c.StagingDir); want != "" && !hasMeta(want) {
++		for _, d := range utils.SplitDir(c.CacheDir) {
++			if d = strings.TrimSpace(d); d != "" {
++				for _, expanded := range expandDir(d) {
++					if cleanCacheDir(expanded) == want {
++						return nil
++					}
++				}
++			}
++		}
++	}
++	return fmt.Errorf("--staging-dir %q must be one of the directories in --cache-dir %q", c.StagingDir, c.CacheDir)
++}
++
+ type cachedStore struct {
+ 	storage         object.ObjectStorage
+ 	bcache          CacheManager
+diff --git a/pkg/chunk/disk_cache.go b/pkg/chunk/disk_cache.go
+index 300b9b7..bc972ae 100644
+--- a/pkg/chunk/disk_cache.go
++++ b/pkg/chunk/disk_cache.go
+@@ -1073,6 +1073,18 @@ type cacheManager struct {
+ 	storeMap      map[string]*cacheStore
+ 	stores        []*cacheStore
+ 	metrics       *cacheManagerMetrics
++	stagingDir    string
++	stagingStore  *cacheStore
++}
++
++func cleanCacheDir(d string) string {
++	if d = strings.TrimSpace(d); d == "" {
++		return ""
++	}
++	if abs, err := filepath.Abs(d); err == nil {
++		return abs
++	}
++	return filepath.Clean(d)
+ }
+ 
+ func legacyKeyHash(s string) uint32 {
+@@ -1166,6 +1178,7 @@ func newCacheManager(config *Config, reg prometheus.Registerer, uploader func(ke
+ 		storeMap:      make(map[string]*cacheStore, len(dirs)),
+ 		stores:        make([]*cacheStore, len(dirs)),
+ 		metrics:       metrics,
++		stagingDir:    cleanCacheDir(config.StagingDir),
+ 	}
+ 
+ 	// 20% of buffer could be used for pending pages
+@@ -1175,6 +1188,9 @@ func newCacheManager(config *Config, reg prometheus.Registerer, uploader func(ke
+ 		m.stores[i] = store
+ 		m.storeMap[store.id] = store
+ 		m.consistentMap.Add(store.id)
++		if m.stagingDir != "" && cleanCacheDir(d) == m.stagingDir {
++			m.stagingStore = store
++		}
+ 	}
+ 	go m.cleanup()
+ 	return m
+@@ -1217,6 +1233,9 @@ func (m *cacheManager) removeStore(id string) {
+ 	var dir string
+ 	if s := m.storeMap[id]; s != nil {
+ 		dir = s.dir
++		if m.stagingStore == s {
++			m.stagingStore = nil
++		}
+ 	}
+ 	delete(m.storeMap, id)
+ 	for i, c := range m.stores {
+@@ -1241,12 +1260,55 @@ func (m *cacheManager) getStore(key string) *cacheStore {
+ 	}
+ }
+ 
++func (m *cacheManager) getStagingStore() *cacheStore {
++	if m.stagingDir == "" {
++		return nil
++	}
++	m.Lock()
++	s := m.stagingStore
++	m.Unlock()
++	if s != nil && !s.available() {
++		m.removeStore(s.id)
++		return nil
++	}
++	return s
++}
++
++func (m *cacheManager) hasKey(s *cacheStore, key string) bool {
++	s.Lock()
++	defer s.Unlock()
++	return s.pages[key] != nil || s.keys.get(s.getCacheKey(key)) != nil
++}
++
++func (m *cacheManager) stageOwner(key string) *cacheStore {
++	store := m.getStore(key)
++	if m.stagingDir == "" || (store != nil && m.hasKey(store, key)) {
++		return store
++	}
++	if s := m.getStagingStore(); s != nil && s != store && m.hasKey(s, key) {
++		return s
++	}
++	m.Lock()
++	stores := make([]*cacheStore, 0, len(m.storeMap))
++	for _, s := range m.storeMap {
++		stores = append(stores, s)
++	}
++	m.Unlock()
++	for _, s := range stores {
++		if m.hasKey(s, key) || s.statFile(s.stagePath(key)) == nil {
++			return s
++		}
++	}
++	return nil
++}
++
+ func (m *cacheManager) removeStage(key string) error {
+-	if s := m.getStore(key); s == nil {
+-		return errCacheDown
+-	} else {
++	if s := m.stageOwner(key); s != nil {
+ 		return s.removeStage(key)
++	} else if m.stagingDir != "" && !m.isEmpty() {
++		return nil
+ 	}
++	return errCacheDown
+ }
+ 
+ // Deprecated: use getStore instead
+@@ -1295,6 +1357,11 @@ func (m *cacheManager) load(key string) (ReadCloser, error) {
+ 		return nil, errors.New("no available cache dir")
+ 	}
+ 	r, err := store.load(key)
++	if err == errNotCached || os.IsNotExist(err) {
++		if s := m.getStagingStore(); s != nil && s != store && m.hasKey(s, key) {
++			return s.load(key)
++		}
++	}
+ 	if err == errNotCached {
+ 		legacy := m.getStoreLegacy(key)
+ 		if legacy != store && legacy != nil {
+@@ -1310,7 +1377,13 @@ func (m *cacheManager) exist(key string) (string, bool) {
+ 		return "", false
+ 	}
+ 	loc := store.dir
+-	existed, err := m.getStore(key).exist(key)
++	existed, err := store.exist(key)
++	if !existed {
++		if s := m.getStagingStore(); s != nil && s != store && m.hasKey(s, key) {
++			existed, _ = s.exist(key)
++			return s.dir, existed
++		}
++	}
+ 	if err == errNotCached {
+ 		legacy := m.getStoreLegacy(key)
+ 		if legacy != store && legacy != nil {
+@@ -1326,9 +1399,18 @@ func (m *cacheManager) remove(key string, staging bool) {
+ 	if store != nil {
+ 		store.remove(key, staging)
+ 	}
++	if s := m.getStagingStore(); s != nil && s != store && m.hasKey(s, key) {
++		s.remove(key, staging)
++	}
+ }
+ 
+ func (m *cacheManager) stage(key string, data []byte, tierID uint8) (string, error) {
++	if m.stagingDir != "" {
++		if store := m.getStagingStore(); store != nil {
++			return store.stage(key, data, tierID)
++		}
++		return "", errCacheDown
++	}
+ 	store := m.getStore(key)
+ 	if store != nil {
+ 		return store.stage(key, data, tierID)
+@@ -1337,8 +1419,7 @@ func (m *cacheManager) stage(key string, data []byte, tierID uint8) (string, err
+ }
+ 
+ func (m *cacheManager) uploaded(key string, size int) {
+-	store := m.getStore(key)
+-	if store != nil {
++	if store := m.stageOwner(key); store != nil {
+ 		store.uploaded(key, size)
+ 	}
+ }
+diff --git a/pkg/chunk/staging_dir_test.go b/pkg/chunk/staging_dir_test.go
+new file mode 100644
+index 0000000..9db3739
+--- /dev/null
++++ b/pkg/chunk/staging_dir_test.go
+@@ -0,0 +1,328 @@
++/*
++ * JuiceFS, Copyright 2026 Juicedata, Inc.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package chunk
++
++import (
++	"fmt"
++	"io"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/juicedata/juicefs/pkg/object"
++	"github.com/stretchr/testify/require"
++)
++
++func countFiles(t *testing.T, root string) int {
++	t.Helper()
++	var n int
++	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
++		if err != nil {
++			if os.IsNotExist(err) {
++				return nil
++			}
++			return err
++		}
++		if !d.IsDir() {
++			n++
++		}
++		return nil
++	})
++	require.NoError(t, err)
++	return n
++}
++
++func stagingTestConfig(cacheDir, stagingDir string) Config {
++	conf := defaultConf
++	conf.CacheDir = cacheDir
++	conf.StagingDir = stagingDir
++	conf.CacheSize = 10 << 20
++	conf.FreeSpace = 0.001
++	conf.CacheScanInterval = -1
++	conf.AutoCreate = true
++	conf.Writeback = true
++	conf.UploadDelay = 0
++	return conf
++}
++
++func TestStagingDirValidate(t *testing.T) {
++	base := t.TempDir()
++	d1 := filepath.Join(base, "d1")
++	d2 := filepath.Join(base, "d2")
++	other := filepath.Join(base, "other")
++	require.NoError(t, os.MkdirAll(d1, 0755))
++	require.NoError(t, os.MkdirAll(d2, 0755))
++
++	cases := []struct {
++		name    string
++		conf    Config
++		wantErr bool
++	}{
++		{"empty allowed", Config{CacheDir: d1 + ":" + d2, CacheSize: 1 << 20}, false},
++		{"exact match", Config{CacheDir: d1 + ":" + d2, StagingDir: d2, CacheSize: 1 << 20}, false},
++		{"trailing slash", Config{CacheDir: d1 + ":" + d2, StagingDir: d1 + "/", CacheSize: 1 << 20}, false},
++		{"comma separated", Config{CacheDir: d1 + "," + d2, StagingDir: d2, CacheSize: 1 << 20}, false},
++		{"wildcard cache-dir", Config{CacheDir: filepath.Join(base, "d*"), StagingDir: d1, CacheSize: 1 << 20}, false},
++		{"not in cache-dir", Config{CacheDir: d1 + ":" + d2, StagingDir: other, CacheSize: 1 << 20}, true},
++		{"whitespace only", Config{CacheDir: d1 + ":" + d2, StagingDir: "   ", CacheSize: 1 << 20}, true},
++		{"wildcard staging-dir", Config{CacheDir: filepath.Join(base, "d*"), StagingDir: filepath.Join(base, "d*"), CacheSize: 1 << 20}, true},
++		{"memory cache", Config{CacheDir: "memory", StagingDir: d1, CacheSize: 1 << 20}, true},
++		{"cache disabled", Config{CacheDir: d1, StagingDir: d1, CacheSize: 0}, true},
++	}
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			err := tc.conf.ValidateStagingDir()
++			if tc.wantErr {
++				require.Error(t, err)
++			} else {
++				require.NoError(t, err)
++			}
++		})
++	}
++
++	c := Config{CacheDir: d1 + ":" + d2, StagingDir: d2, CacheSize: 1 << 20, BufferSize: 64 << 20, BlockSize: 4 << 20, MaxUpload: 1, MaxDownload: 1}
++	c.SelfCheck("vol-uuid")
++	require.Equal(t, filepath.Join(d2, "vol-uuid"), c.StagingDir)
++	require.NoError(t, c.ValidateStagingDir())
++}
++
++func TestStagingDirOnlyChosenAndLifecycle(t *testing.T) {
++	base := t.TempDir()
++	// Deliberately unsorted order: z-stage is first in CacheDir, last after sort.Strings.
++	zStage := filepath.Join(base, "z-stage")
++	aCache := filepath.Join(base, "a-cache")
++	mCache := filepath.Join(base, "m-cache")
++	conf := stagingTestConfig(strings.Join([]string{zStage, aCache, mCache}, ":"), zStage)
++
++	cm := newCacheManager(&conf, nil, nil)
++	m := cm.(*cacheManager)
++	require.NotNil(t, m.stagingStore)
++	require.Equal(t, cleanCacheDir(zStage), cleanCacheDir(m.stagingStore.dir))
++
++	data := []byte("01234567")
++	var offStageKeys []string
++	for i := 1; i <= 30; i++ {
++		key := fmt.Sprintf("chunks/0/0/%d_0_%d", i, len(data))
++		p, err := m.stage(key, data, 0)
++		require.NoError(t, err)
++		require.True(t, strings.HasPrefix(p, m.stagingStore.dir), "staged path %s not in %s", p, m.stagingStore.dir)
++		if m.getStore(key) != m.stagingStore {
++			offStageKeys = append(offStageKeys, key)
++		}
++	}
++	require.GreaterOrEqual(t, len(offStageKeys), 2, "expected at least two keys hashing to non-staging stores")
++	require.Equal(t, 0, countFiles(t, filepath.Join(aCache, stagingDir)))
++	require.Equal(t, 0, countFiles(t, filepath.Join(aCache, cacheDir)))
++	require.Equal(t, 0, countFiles(t, filepath.Join(mCache, stagingDir)))
++	require.Equal(t, 0, countFiles(t, filepath.Join(mCache, cacheDir)))
++	require.Equal(t, 30, countFiles(t, filepath.Join(zStage, stagingDir)))
++
++	// Lifecycle 1: exist -> load -> uploaded -> removeStage -> load -> remove(false).
++	k1 := offStageKeys[0]
++	hashStore := m.getStore(k1)
++	require.NotEqual(t, m.stagingStore, hashStore)
++
++	loc, ok := m.exist(k1)
++	require.True(t, ok)
++	require.Equal(t, m.stagingStore.dir, loc)
++
++	rc, err := m.load(k1)
++	require.NoError(t, err)
++	got := make([]byte, len(data))
++	_, err = rc.ReadAt(got, 0)
++	_ = rc.Close()
++	require.NoError(t, err)
++	require.Equal(t, data, got)
++
++	beforeBlocks := toFloat64(m.metrics.stageBlocks)
++	m.uploaded(k1, len(data))
++	require.False(t, m.hasKey(hashStore, k1))
++	m.stagingStore.Lock()
++	it := m.stagingStore.keys.get(m.stagingStore.getCacheKey(k1))
++	m.stagingStore.Unlock()
++	require.NotNil(t, it)
++	require.Greater(t, it.size, int32(0))
++
++	require.NoError(t, m.removeStage(k1))
++	_, err = os.Stat(m.stagingStore.stagePath(k1))
++	require.True(t, os.IsNotExist(err))
++	require.Equal(t, beforeBlocks-1, toFloat64(m.metrics.stageBlocks))
++
++	// Block should still be readable from raw cache after upload + removeStage.
++	rc, err = m.load(k1)
++	require.NoError(t, err)
++	_ = rc.Close()
++
++	m.remove(k1, false)
++	_, ok = m.exist(k1)
++	require.False(t, ok)
++	_, err = m.load(k1)
++	require.Error(t, err)
++
++	// Lifecycle 2: remove(true) removes both raw and rawstaging from staging store.
++	k2 := offStageKeys[1]
++	beforeBlocks = toFloat64(m.metrics.stageBlocks)
++	m.remove(k2, true)
++	_, err = os.Stat(m.stagingStore.cachePath(k2))
++	require.True(t, os.IsNotExist(err))
++	_, err = os.Stat(m.stagingStore.stagePath(k2))
++	require.True(t, os.IsNotExist(err))
++	require.Equal(t, beforeBlocks-1, toFloat64(m.metrics.stageBlocks))
++}
++
++func TestStagingDirFailingNoFallback(t *testing.T) {
++	t.Run("failing filesystem", func(t *testing.T) {
++		base := t.TempDir()
++		d0 := filepath.Join(base, "d0")
++		d1 := filepath.Join(base, "d1")
++		d2 := filepath.Join(base, "d2")
++		// Create a regular file at rawstaging/chunks so creating staged files in d1 fails even as root.
++		require.NoError(t, os.MkdirAll(filepath.Join(d1, stagingDir), 0755))
++		require.NoError(t, os.WriteFile(filepath.Join(d1, stagingDir, "chunks"), []byte("blocker"), 0600))
++
++		conf := stagingTestConfig(strings.Join([]string{d0, d1, d2}, ":"), d1)
++		cm := newCacheManager(&conf, nil, nil)
++		for i := 1; i <= 10; i++ {
++			_, err := cm.stage(fmt.Sprintf("chunks/0/0/%d_0_8", i), []byte("testdata"), 0)
++			require.Error(t, err)
++		}
++		require.Equal(t, 0, countFiles(t, filepath.Join(d0, stagingDir)))
++		require.Equal(t, 0, countFiles(t, filepath.Join(d2, stagingDir)))
++
++		// Via cachedStore: writeback falls back to direct upload without staging elsewhere.
++		mem, err := object.CreateStorage("mem", "", "", "", "")
++		require.NoError(t, err)
++		conf.WritebackThresholdSize = conf.BlockSize + 1
++		store := NewCachedStore(mem, conf, nil)
++		payload := []byte("direct-upload")
++		w := store.NewWriter(42, 0)
++		_, err = w.WriteAt(payload, 0)
++		require.NoError(t, err)
++		require.NoError(t, w.Finish(len(payload)))
++
++		in, err := mem.Get(ctx, fmt.Sprintf("chunks/0/0/42_0_%d", len(payload)), 0, -1)
++		require.NoError(t, err)
++		got, err := io.ReadAll(in)
++		_ = in.Close()
++		require.NoError(t, err)
++		require.Equal(t, payload, got)
++		require.Equal(t, 0, countFiles(t, filepath.Join(d0, stagingDir)))
++		require.Equal(t, 0, countFiles(t, filepath.Join(d2, stagingDir)))
++		// Wait for the background flush from direct upload's read-cache write before TempDir cleanup.
++		require.Eventually(t, func() bool {
++			return store.UsedMemory() == 0
++		}, 2*time.Second, 10*time.Millisecond)
++	})
++
++	t.Run("staging store removed", func(t *testing.T) {
++		base := t.TempDir()
++		d0 := filepath.Join(base, "d0")
++		d1 := filepath.Join(base, "d1")
++		d2 := filepath.Join(base, "d2")
++		conf := stagingTestConfig(strings.Join([]string{d0, d1, d2}, ":"), d1)
++		m := newCacheManager(&conf, nil, nil).(*cacheManager)
++		require.NotNil(t, m.stagingStore)
++		m.removeStore(m.stagingStore.id)
++		require.Nil(t, m.getStagingStore())
++
++		_, err := m.stage("chunks/0/0/99_0_8", []byte("testdata"), 0)
++		require.ErrorIs(t, err, errCacheDown)
++		require.Equal(t, 0, countFiles(t, filepath.Join(d0, stagingDir)))
++		require.Equal(t, 0, countFiles(t, filepath.Join(d2, stagingDir)))
++	})
++}
++
++func TestStagingDirEmptyUnchangedSpread(t *testing.T) {
++	base := t.TempDir()
++	dirs := []string{
++		filepath.Join(base, "d0"),
++		filepath.Join(base, "d1"),
++		filepath.Join(base, "d2"),
++	}
++	conf := stagingTestConfig(strings.Join(dirs, ":"), "")
++	cm := newCacheManager(&conf, nil, nil)
++	for i := 1; i <= 40; i++ {
++		_, err := cm.stage(fmt.Sprintf("chunks/0/0/%d_0_8", i), []byte("testdata"), 0)
++		require.NoError(t, err)
++	}
++	for _, d := range dirs {
++		require.Greater(t, countFiles(t, filepath.Join(d, stagingDir)), 0, "expected staged files in %s", d)
++	}
++}
++
++func TestStagingDirLeftoverInOtherFolder(t *testing.T) {
++	base := t.TempDir()
++	d0 := filepath.Join(base, "d0")
++	d1 := filepath.Join(base, "d1")
++	d2 := filepath.Join(base, "d2")
++
++	// Leftover 1 in d0: realistic hardlinked rawstaging + raw block.
++	k1 := "chunks/0/0/101_0_8"
++	payload1 := []byte("leftovr1")
++	stage1 := filepath.Join(d0, stagingDir, k1)
++	raw1 := filepath.Join(d0, cacheDir, k1)
++	require.NoError(t, os.MkdirAll(filepath.Dir(stage1), 0755))
++	require.NoError(t, os.MkdirAll(filepath.Dir(raw1), 0755))
++	require.NoError(t, os.WriteFile(stage1, payload1, 0600))
++	require.NoError(t, os.Link(stage1, raw1))
++
++	// Leftover 2 in d2: bare rawstaging block without raw link.
++	k2 := "chunks/0/0/102_0_8"
++	payload2 := []byte("leftovr2")
++	stage2 := filepath.Join(d2, stagingDir, k2)
++	require.NoError(t, os.MkdirAll(filepath.Dir(stage2), 0755))
++	require.NoError(t, os.WriteFile(stage2, payload2, 0600))
++
++	mem, err := object.CreateStorage("mem", "", "", "", "")
++	require.NoError(t, err)
++	conf := stagingTestConfig(strings.Join([]string{d0, d1, d2}, ":"), d1)
++	cs := NewCachedStore(mem, conf, nil).(*cachedStore)
++	m := cs.bcache.(*cacheManager)
++
++	require.Eventually(t, func() bool {
++		_, err1 := mem.Head(ctx, k1)
++		_, err2 := mem.Head(ctx, k2)
++		_, st1 := os.Stat(stage1)
++		_, st2 := os.Stat(stage2)
++		return err1 == nil && err2 == nil && os.IsNotExist(st1) && os.IsNotExist(st2) && toFloat64(m.metrics.stageBlocks) == 0
++	}, 5*time.Second, 20*time.Millisecond)
++
++	for key, want := range map[string][]byte{k1: payload1, k2: payload2} {
++		in, err := mem.Get(ctx, key, 0, -1)
++		require.NoError(t, err)
++		got, err := io.ReadAll(in)
++		_ = in.Close()
++		require.NoError(t, err)
++		require.Equal(t, want, got)
++		require.False(t, m.hasKey(m.stagingStore, key), "staging store should not index leftover %s", key)
++	}
++
++	var s0 *cacheStore
++	for _, s := range m.stores {
++		if cleanCacheDir(s.dir) == cleanCacheDir(d0) {
++			s0 = s
++		}
++	}
++	require.NotNil(t, s0)
++	s0.Lock()
++	it := s0.keys.get(s0.getCacheKey(k1))
++	s0.Unlock()
++	require.NotNil(t, it)
++	require.Greater(t, it.size, int32(0))
++}
