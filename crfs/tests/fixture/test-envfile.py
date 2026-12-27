@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 """Render roles/rustfs/templates/rustfs.env.j2 with plain jinja2 (no Ansible needed) and check the tolerance variables:
 the bundle is absent by default, present when switched on, per-key overridable, and the durability mode is a separate switch.
 Also checks that every key of the bundle is a RUSTFS_ name and that no value is empty."""

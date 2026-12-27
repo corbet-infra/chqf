@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 # sync-verify — prove that ONE folder of a Syncthing pair is equal on both ends
 # and quiet in Syncthing.
 #

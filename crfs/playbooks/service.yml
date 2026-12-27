@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 ---
 # One-off control of the RustFS unit: -e target=<host|group> -e action=start|stop|restart
 # stop never touches anything else; start/restart wait for ready afterwards.

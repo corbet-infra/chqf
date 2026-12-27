@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 ---
 # RustFS: shared credentials and CA (sops file with rustfs_access_key, rustfs_secret_key, ca_key; CA certificate public).
 # The harden_* variables and the inventory belong to the cpmd collection (its examples/ directory).

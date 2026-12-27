@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 ---
 # `weed volume` on one box. Packed volume files: a box holds a few hundred files however many objects it stores, which is the point
 # against the provider's file quota (soft limit 500 files per GiB, every file counts). The master, the filer and the S3 gateway run

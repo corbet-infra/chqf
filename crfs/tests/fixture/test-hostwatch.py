@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 """State machine of roles/rustfs/files/crfs-hostwatch.py against a fake node: a TCP listener that accepts and never answers a TLS
 handshake (the wedge), then a healthy one. The 'systemctl' commands are replaced by files. Takes ~15 s; standard library only."""
 import argparse

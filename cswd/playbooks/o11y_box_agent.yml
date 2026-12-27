@@ -1,5 +1,5 @@
 ---
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 # The Collector and node_exporter on a storage box (no root; also `seed`, the kept box of group vcld, without the SeaweedFS jobs): two `systemd --user`
 # units at the runtime's defaults (no memory, CPU or priority limits), static binaries from the controller.
 # NOT a role on purpose: a role change under ansible/** would trigger a rolling apply of the production cold tier; this separate

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 # Runs cvgw-reconcile against a fake `versitygw` that logs its calls.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 """swfs-filerwatch: self-fence of one SeaweedFS filer + S3 gateway that is cut off from the other filers (python3 stdlib only).
 
 Why: the filer lock ring is fed by the masters (a filer leaves it only when its connection to the masters ends), and there is no

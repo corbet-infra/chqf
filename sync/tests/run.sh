@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 # Offline fixture tests for sync-preseed and sync-verify. Stub `ip`, `ssh`, `rsync` and
 # `curl` on PATH (or via IP_BIN/SSH_BIN/RSYNC_BIN/CURL_BIN); no network, no real ssh,
 # no real Syncthing. Fixture API keys are plain synthetic strings.

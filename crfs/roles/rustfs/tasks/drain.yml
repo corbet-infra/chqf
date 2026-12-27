@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 ---
 # Rolling-restart rule of RustFS (1.0.3 has no server-side gate): after a node is ready again, wait until NO node of the
 # cluster lists unavailable drives any more before the next node is touched.

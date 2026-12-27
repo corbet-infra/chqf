@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LGPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception -->
 # corbet.crfs - RustFS on rented seedbox accounts
 
 An Ansible collection that installs and configures [RustFS](https://github.com/rustfs/rustfs) (an S3-compatible,
@@ -440,6 +440,6 @@ Tests are standalone scripts (there is no CI configuration in the repository):
 
 ## License
 
-LGPL-3.0-or-later (`LICENSE`, plus the GPL-3.0 it refers to in `COPYING`). The `rustfs` role's variable names follow
+`LGPL-3.0-only WITH LGPL-3.0-linking-exception`; see `LICENSE`. The `rustfs` role's variable names follow
 [ricsanfre/ansible-role-minio](https://github.com/ricsanfre/ansible-role-minio) (MIT) where a counterpart exists; see
 `roles/rustfs/README.md`.

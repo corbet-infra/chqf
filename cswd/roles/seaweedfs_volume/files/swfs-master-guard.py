@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 """swfs-master-guard: restart THIS box's SeaweedFS master when it is alive for systemd and dead for everyone else (python3 standard library only).
 
 On 2026-11-12 the master on one box hung: systemd said `active`, /cluster/status never answered, raft kept electing around it, and all

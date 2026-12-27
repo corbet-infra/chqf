@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! AWS SigV4 signing for the S3 gateways, a line-by-line port of the `sign`
 //! function in the old `tools/swfs-gate.py` (service s3, region us-east-1,
 //! signed headers `host;x-amz-content-sha256;x-amz-date`).

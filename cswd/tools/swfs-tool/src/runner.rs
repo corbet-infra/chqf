@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! Process side: run `./run ansible...` / `./run ansible-playbook...` with
 //! argv vectors (never a shell), read sops secrets one value at a time,
 //! find the repo root, and the fake `Runner` used by the roll tests.

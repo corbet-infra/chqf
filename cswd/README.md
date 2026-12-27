@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LGPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception -->
 # corbet.cswd - SeaweedFS on rented Pulsed Media seedboxes
 
 An Ansible collection that runs [SeaweedFS](https://github.com/seaweedfs/seaweedfs) on rented seedbox accounts (Pulsed Media
@@ -523,4 +523,4 @@ A release is two files and a `SHA256SUMS` file on the forge's release page, buil
 
 ## License
 
-LGPL-3.0-or-later (`LICENSE`, plus the GPL-3.0 it refers to in `COPYING`).
+`LGPL-3.0-only WITH LGPL-3.0-linking-exception`; see `LICENSE`.

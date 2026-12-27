@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 ---
 # Functional check from the controller (light: 100 x 4 MiB by default, about 800 MB of traffic in total).
 #   ansible-playbook corbet.crfs.check -e check_group=cluster

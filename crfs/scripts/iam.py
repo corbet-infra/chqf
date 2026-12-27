@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 """iam: one application user per bucket on a RustFS cluster (stdlib only, idempotent).
 
   iam.py --ca CA.pem --env-file ROOT.env --user-env-file APP.env --endpoint https://host:port --bucket NAME

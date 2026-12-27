@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 ---
 # Modes (decision 2026-10-28): the shop re-chmods the whole account home from time to time (a root job, their 0770 default), so directory,
 # unit and tarball modes are not managed here; they protect nothing behind a private per-user group and a closed home. Only files that hold a

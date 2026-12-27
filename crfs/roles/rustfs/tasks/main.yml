@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 ---
 # Installs and configures RustFS on one box. It does NOT start or restart the service: the order of a cluster
 # bring-up (all nodes together) and of a change (one node at a time, wait for ready) belongs to the playbook,

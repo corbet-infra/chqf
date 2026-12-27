@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 ---
 # A single account used for tests: one drive, so no erasure coding (EC:2 needs at least 4 drives).
 rustfs_cluster_group: ""

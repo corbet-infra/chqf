@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 ---
 # The account part shared by every Pulsed Media account of ours (cld and vcld): keep the provider's rootless Docker from running.
 - name: bin and log directories of the account part

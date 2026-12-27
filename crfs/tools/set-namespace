@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 # Switch the collection namespace of this repository and of its sibling collections in one step:
 #   tools/set-namespace <new namespace>
 # The current namespace is the one in galaxy.yml. Every fully qualified name `<old>.<collection>.` (cpmd, crfs, cswd) in

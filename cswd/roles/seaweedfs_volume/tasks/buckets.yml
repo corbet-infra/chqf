@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 ---
 # The application buckets of seaweed_s3_app_identities, created once per cluster when missing (no hand step on a rebuilt cluster).
 # `weed shell` runs on this box against the masters; the owner is the admin identity (the first identity of s3.json), as for the buckets

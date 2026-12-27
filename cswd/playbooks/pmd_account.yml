@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 ---
 # The account part on a Pulsed Media account that runs no SeaweedFS (group vcld, the seed box): keep the provider's rootless Docker from running.
 #   ansible-playbook corbet.cswd.pmd_account -e target=vcld [--check --diff]

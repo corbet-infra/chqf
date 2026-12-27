@@ -79,6 +79,5 @@ ansible-galaxy collection install 'git+https://git.corbet.ch/corbet-infra/chqf.g
 
 The packages do not share one licence, so there is no licence file at the root. Each package states its
 terms in its own directory: `czfs/`, `gvfs-hide-mounts/` and `nixfs-zfs/` are LGPL-3.0-only with the LGPL-3.0
-linking exception (`LICENSE`, `LICENSE.md`, `LICENSES/`); `crfs/` and `cswd/` are LGPL-3.0-or-later (`LICENSE`, with
-the GPL text in `COPYING`); `cjfs/` is LGPL-3.0-or-later (`LICENSE`, with the GPL text in `COPYING`); `sync/` and
-`cvgw/` are LGPL-3.0-or-later (`LICENSE`, with the GPL text in `COPYING`).
+linking exception (`LICENSE`, `LICENSE.md`, `LICENSES/`); `crfs/`, `cswd/`, `cvgw/` and `sync/` are the same
+(`LICENSE`, `LICENSES/`); `cjfs/` is LGPL-3.0-or-later (`LICENSE`, with the GPL text in `COPYING`).

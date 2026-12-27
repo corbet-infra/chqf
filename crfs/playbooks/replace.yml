@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 ---
 # Replace ONE account of the cluster (a dead or hopeless host) by a fresh account that takes over its slot.
 #   ansible-playbook corbet.crfs.replace -e target=node03 -e check_group=cluster [-e replace_confirm=yes]

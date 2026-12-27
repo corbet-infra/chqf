@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! Declared S3 identities against the identities every filer really holds.
 //!
 //! A bucket-scoped identity (`seaweed_s3_app_identities` in `ansible/inventory/group_vars/swfs.yml`) only exists on the boxes a roll has

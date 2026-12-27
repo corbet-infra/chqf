@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 ---
 namespace: corbet
 name: cswd
@@ -10,7 +10,7 @@ description: >-
   SeaweedFS on rented seedbox accounts (Pulsed Media Storage Boxes): volume servers, masters, filers and S3 gateways as
   systemd --user units with mutual TLS, a wedge watchdog for filers and a health JSON per box. No root, no become.
 license:
-  - LGPL-3.0-or-later
+  - LGPL-3.0-only WITH LGPL-3.0-linking-exception
 tags:
   - storage
   - rootless

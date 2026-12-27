@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 ---
 # Create a bucket and set a HARD quota on it (RustFS cannot see the provider's disk quota).
 #   ansible-playbook corbet.crfs.bucket -e check_group=cluster -e bucket=data -e quota_bytes=6400000000000

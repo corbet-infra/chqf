@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 """bucket: create a bucket and give it a HARD byte quota through the RustFS admin API (stdlib only).
 
   bucket.py --ca CA.pem --env-file FILE --endpoint https://host:port --bucket NAME [--quota-bytes N] [--show]

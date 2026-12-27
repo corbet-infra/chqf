@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! The rolling apply: same order, messages and exit codes as the old
 //! `tools/swfs-roll.sh`. Health checks and playbooks run through the
 //! `Runner` trait, so tests script the whole roll

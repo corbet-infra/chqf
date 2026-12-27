@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 ---
 # Included by iam.yml once per entry of iam_users (variable iam_item).
 - name: "{{ iam_item.user }}: user credentials file"

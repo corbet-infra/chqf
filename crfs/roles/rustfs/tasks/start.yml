@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 ---
 # Enable and start WITHOUT waiting: a distributed node reports READY only once it has quorum with its peers, so a
 # blocking start of the first nodes would wait for nodes that are not started yet. ready.yml waits afterwards.

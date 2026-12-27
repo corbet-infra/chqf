@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 ---
 # RustFS cluster: install and configure everywhere, start all nodes together, roll restarts one at a time.
 # ansible-playbook corbet.crfs.cluster --check --diff        (dry run)

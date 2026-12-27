@@ -64,4 +64,4 @@ bash sync/tests/run.sh
 
 ## Licence
 
-LGPL-3.0-or-later; see `LICENSE` and `COPYING`.
+`LGPL-3.0-only WITH LGPL-3.0-linking-exception`; see `LICENSE`.

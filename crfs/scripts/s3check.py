@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 """s3check: light functional check of a RustFS cluster from the controller (stdlib only, no load test).
 
   s3check.py --ca CA.pem --env-file FILE --endpoint https://ip:port [--endpoint ...] [--objects 100] [--size 4194304]

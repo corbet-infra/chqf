@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! `reconcile-s3`: make the users and bucket owners of a VersityGW match a
 //! JSON list. This is the Rust replacement of `cvgw-reconcile`, meant as a
 //! container postStart hook. Entries are independent: a failure is logged

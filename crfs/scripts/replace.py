@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 """replace: admin API helper for replacing ONE account of a RustFS cluster (stdlib only). Used by playbooks/replace.yml.
 
   replace.py --ca CA.pem --env-file FILE preflight --endpoint URL [--endpoint URL ...] --target URL

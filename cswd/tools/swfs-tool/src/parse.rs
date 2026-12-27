@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! Pure parsers for the three hand-read file shapes (no YAML crate: each
 //! file contributes one line or two `key: value` lines) plus the weed-shell
 //! cluster output and the ansible recap line. All network- and

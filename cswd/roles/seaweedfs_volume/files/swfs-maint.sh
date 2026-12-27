@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 # Box-local EC maintenance for the SeaweedFS free version (it never vacuums EC volumes and has no EC repair on corruption). Runs ON the box
 # from its own systemd timer (one box per night); it needs no ssh and no outside driver, only this box's mutual-TLS security.toml for `weed shell`.
 #   scrub    ec.scrub -mode checksum on THIS box's shards; for each bad shard: stop this box's volume server, remove the shard file, start it,

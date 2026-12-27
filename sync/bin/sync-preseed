@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 # sync-preseed — the FIRST copy of one Syncthing folder from a remote host to this
 # machine, over the LAN only.
 #

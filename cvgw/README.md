@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LGPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception -->
 # cvgw - VersityGW helpers
 
 **Superseded** by `swfs-tool reconcile-s3` in [`../cswd/`](../cswd/), which does the same job from the same JSON list. Use that; this
@@ -25,4 +25,4 @@ Judging a gateway by its outcome (root ListBuckets, a HeadBucket per owner, buck
 
 ## License
 
-LGPL-3.0-or-later, see `LICENSE` and `COPYING`.
+`LGPL-3.0-only WITH LGPL-3.0-linking-exception`; see `LICENSE`.

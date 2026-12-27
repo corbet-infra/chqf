@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 ---
 # crfs-hostwatch: script, user unit, enabled and (re)started when it changed. It never starts or stops RustFS by itself unless the node wedges.
 - name: Status directory (private)

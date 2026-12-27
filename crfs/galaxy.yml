@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 ---
 namespace: corbet
 name: crfs
@@ -10,7 +10,7 @@ description: >-
   RustFS on rented seedbox accounts (Pulsed Media Storage Boxes): a distributed erasure-coded cluster as systemd --user
   units, application users and bucket quotas, a wedge watchdog, the account quota watch. No root, no become.
 license:
-  - LGPL-3.0-or-later
+  - LGPL-3.0-only WITH LGPL-3.0-linking-exception
 tags:
   - storage
   - rootless

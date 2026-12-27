@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 """crfs-hostwatch: a small host-aware layer for one RustFS node on a shared host (python3 standard library only).
 
 What it does, in this order of importance:

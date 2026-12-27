@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! `verify-s3`: judge a versitygw by its OUTCOME, not by what its reconcile hook printed.
 //!
 //! For a declared list of buckets it checks (1) the root credential lists them all (S3 ListBuckets), (2) every bucket with its own

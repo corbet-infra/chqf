@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 ---
 # Ready means the object layer answers (the process listens earlier). Checked from the controller over TLS with
 # the cluster CA, which also proves the leaf and the S3 port are reachable from outside the box.

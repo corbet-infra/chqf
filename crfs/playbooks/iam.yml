@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 ---
 # One application user per bucket (the RustFS IAM pattern): the user can use ITS bucket and nothing else.
 #   ansible-playbook corbet.crfs.iam -e check_group=cluster [-e iam_only=<user>]

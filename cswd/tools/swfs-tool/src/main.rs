@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! swfs-tool: rolling apply for the SeaweedFS cluster `cld`. Replaces
 //! `tools/swfs-roll.sh` with the same flow, messages and exit codes.
 

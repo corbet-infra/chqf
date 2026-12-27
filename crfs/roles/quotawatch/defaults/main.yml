@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 ---
 # Quota watch of one account: used/limit of disk, files and RAM into ~/cold/status/quota.json every 5 minutes, and
 # (when the account's own S3 endpoint is up) a copy as ops/<name>/quota.json in the bucket crfs-ops.

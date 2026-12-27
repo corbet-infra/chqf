@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! The systemd wrapper around `roll` (`swfs-roll-run`): a start that finds
 //! the cluster lock held by a live roll exits 0 "superseded" and the running
 //! roll re-checks main at its end; a clean roll starts the fetch and roll of

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 """swfs-docker-guard: keep the provider's rootless Docker from running in this account.
 
 The provider's root cron starts `dockerd-rootless.sh` as the account user (outside the user systemd manager)

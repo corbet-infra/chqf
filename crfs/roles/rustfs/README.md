@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LGPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception -->
 # Role `rustfs`
 
 Installs and configures one RustFS node as a rootless `systemd --user` service. It does not start or restart the

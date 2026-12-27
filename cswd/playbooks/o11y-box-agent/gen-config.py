@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 """Collector config of a storage box: the fleet's one shape, generated in the fleet repo (lib/collectors/cld.nix -> catalog/collectors/cld.json, a committed derived file)
 for both values of the registry's `collection`; this script picks the box's variant ("floor" when the registry does not name the box) and only fills in its
 own values. A box that is no SeaweedFS member (seed) has a "-noswfs" variant and no master port (the playbook passes "", which its pipe drops).
