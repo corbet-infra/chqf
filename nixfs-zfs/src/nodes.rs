@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! The nodes of the tree: one generated README.md per dataset that is ours, and the check that
 //! compares what is really in a node with what its declaration allows.
 //!

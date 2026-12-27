@@ -30,4 +30,4 @@ expects `findmnt` (util-linux) on `PATH` at runtime.
 It has no release of its own (a product name has no hyphen); the configuration compiles its
 own copy of the source. `czfs hide` is released with `czfs`.
 
-Licensed under the MIT license (`LICENSE`).
+`LGPL-3.0-only WITH LGPL-3.0-linking-exception`. See `LICENSE.md`.

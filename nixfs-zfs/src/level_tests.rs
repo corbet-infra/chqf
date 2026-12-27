@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! The pools are read level by level, never recursively: a fixture shaped like a busy host (454 declared datasets, one `children = "runtime"`
 //! row with 20,000 children of software's own below it, strangers at several depths) must cost a handful of depth-1 listings, find the
 //! same strangers a full recursive listing finds, and report a missing declared dataset as before.

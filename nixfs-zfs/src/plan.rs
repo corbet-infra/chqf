@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! Reading the live pools (`gather`) and deciding what to do about them (`plan`). The planner is
 //! a pure function of the manifest and the snapshot, so every rule is unit-testable without ZFS.
 

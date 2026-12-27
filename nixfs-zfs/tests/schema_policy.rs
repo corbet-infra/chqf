@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! `schemas/dataset-policy.schema.json` against the policy this crate
 //! ships (`zfs-policy.json`) and the copied examples. The validator is a
 //! dev-dependency only: the binary stays dependency-free.

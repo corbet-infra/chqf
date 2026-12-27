@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! Carrying out a plan: create what is missing (always), change mutable drift (only when told to),
 //! then read the pools again so the report describes the state that is actually there.
 

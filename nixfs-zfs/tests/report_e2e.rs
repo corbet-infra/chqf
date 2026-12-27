@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! End to end: the built binary with `--zfs`/`--zpool` pointing at stubs that ANSWER the reads
 //! (pool ONLINE with only the root present, every `get` answered) and log every mutating argv.
 //! `converge --report` (with `--mount-created`, which a converging run honours) must leave the

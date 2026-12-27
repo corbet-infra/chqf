@@ -78,5 +78,5 @@ operation). `cargo clippy --all-targets --locked -- -D warnings` and
 
 ## Licence
 
-`MIT OR Apache-2.0`. See `LICENSE-MIT` and `LICENSE-APACHE`; every source file
-carries `// SPDX-License-Identifier: MIT OR Apache-2.0`.
+`LGPL-3.0-only WITH LGPL-3.0-linking-exception`. See `LICENSE.md`; every source file
+carries `// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception`.

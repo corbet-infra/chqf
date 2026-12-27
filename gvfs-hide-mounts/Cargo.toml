@@ -2,7 +2,7 @@
 name = "gvfs-hide-mounts"
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
 description = "Tag every mount of a configured filesystem type x-gvfs-hide so it never shows as an ejectable Device in Thunar/Nautilus"
 repository = "https://git.corbet.ch/corbet-infra/chqf"
 

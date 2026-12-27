@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! The manifest: what Nix resolved for one machine. The tool trusts the resolution but checks
 //! the shape again, because it runs as root and a malformed manifest must fail before any
 //! `zfs` call, not in the middle of one.

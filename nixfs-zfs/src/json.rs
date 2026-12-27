@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! A small, strict JSON reader and writer (RFC 8259). Integers only: the manifest and the status
 //! carry no fractions, and refusing them keeps the format unambiguous.
 

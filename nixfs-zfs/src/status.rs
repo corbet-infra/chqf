@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! The machine-readable result of a run: a JSON status file (schema 1) and an optional
 //! Prometheus textfile. Both are written atomically, so a reader never sees half a file.
 

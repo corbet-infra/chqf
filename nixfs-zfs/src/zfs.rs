@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! The only module that talks to ZFS. It knows how to list, read, create, set, inherit and mount,
 //! and nothing else: there is no code path for destroy, rename, unmount, rollback, promote, send
 //! or receive, so none can be reached.

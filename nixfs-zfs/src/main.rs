@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! nixfs-zfs: create-only convergence of ZFS datasets against a declared catalog.
 //!
 //!   nixfs-zfs converge --manifest FILE [options]    converge (or report on) the pools of a manifest

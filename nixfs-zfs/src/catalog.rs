@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! Catalog generator: turns a recorded live pool (`zfs get -H -p -o name,property,value,source all
 //! -r POOL`) into a catalog in Nix, once. After that the catalog is the source and the pool is
 //! checked against it, never the other way round.
