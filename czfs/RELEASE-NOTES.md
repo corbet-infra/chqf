@@ -13,4 +13,5 @@ Changed since 0.1.1, for whoever calls `czfs`:
 - `zil-sample collect`: fails with the reason when a program it needs cannot run or fails, instead of printing zeros.
 - New: `layout verify`, a read-only check of partition tables.
 - New: `hide <TYPES>`, which takes over the job of the `gvfs-hide-mounts` program.
-- The release also holds the `nixfs-zfs` binary.
+- The release also holds the `nixfs-zfs` binary and the property policy compiled into it
+  (`nixfs-zfs-policy-v<version>.json`).

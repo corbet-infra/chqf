@@ -5,6 +5,8 @@
 #                 (cdrv from chql, cevt from chqe); `cargo build --locked` fetches them.
 #   nixfs-zfs     one static x86_64 Linux binary beside czfs, named
 #                 nixfs-zfs-v<version>-x86_64-unknown-linux-musl, at the same version as czfs.
+#   policy        nixfs-zfs-policy-v<version>.json: the zfs-policy.json compiled into that binary. The deployer
+#                 (corbet-nix/nixfs) reads its own copy of the policy at evaluation and compares the two byte for byte.
 #   contrib       a tarball of the contrib/ helper scripts (znapzend, scrub, views, textfiles), entries sorted, owned by
 #                 0:0, mtime fixed to the commit time, so two builds give equal bytes.
 # The version and the output directory come from the release run; promotion adds SHA256SUMS.
@@ -52,6 +54,7 @@ install -m 0755 "$CARGO_TARGET_DIR/$target/release/nixfs-zfs" "$out_nixfs"
 file -b "$out_nixfs" | grep -q 'static' || { echo "nixfs-zfs is not statically linked: $(file -b "$out_nixfs")" >&2; exit 1; }
 [ "$(env -i "$out_nixfs" --version)" = "nixfs-zfs $CIDR_RELEASE_VERSION" ] || { echo "nixfs-zfs --version does not name $CIDR_RELEASE_VERSION" >&2; exit 1; }
 if grep -a -q -E "$work|$cargo_home|$sysroot" "$out_nixfs"; then echo "a build path is left in the nixfs-zfs binary" >&2; exit 1; fi
+install -m 0644 "$work/nixfs-zfs/zfs-policy.json" "$CIDR_RELEASE_DIR/nixfs-zfs-policy-v${CIDR_RELEASE_VERSION}.json"
 
 # --- contrib helper scripts ----------------------------------------------------------------------------------------
 mtime=$(git -C "$root" log -1 --format=%ct HEAD)

@@ -42,7 +42,8 @@ promotes, sends or receives anything — those operations have no code path here
 ## zfs-policy.json contract
 
 `zfs-policy.json` is the one source shared with the Nix side
-(`lib/zfs-policy.json` in `corbet-nix/nixfs-corbet-ch`). It declares:
+(`lib/zfs-policy.json` in `corbet-nix/nixfs`). The release carries the file as
+`nixfs-zfs-policy-v<version>.json`, and a check there compares the two byte for byte. It declares:
 
 - `creationOnly` — properties that may only be set at creation
   (`casesensitivity`, `normalization`, `utf8only`, `encryption`, `keyformat`,
