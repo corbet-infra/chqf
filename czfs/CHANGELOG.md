@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - `czfs attach SOURCE PID TARGET` gives a running LXC container the host's current FUSE mount of a volume (the job of `attach.py` of nixs3's rclone-volumes module). Verbs of the old script, its messages and exit statuses are unchanged; a failure it ended with a traceback is now one line, still with status 1.
 

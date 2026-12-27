@@ -64,7 +64,7 @@ properties (and user properties, `namespace:name`) may change on a live dataset.
 
 Imported from `corbet-nix/nixfs-corbet-ch` (`tools/nixfs-zfs/`, `lib/zfs-policy.json`,
 `LICENSE-MIT`, `LICENSE-APACHE`) into `corbet-infra/chqf` as `nixfs-zfs/`. The
-crate keeps its version synchronized with `czfs/Cargo.toml` (currently `0.2.0`) and is
+crate keeps its version synchronized with `czfs/Cargo.toml` (currently `0.3.0`) and is
 released through this letter's existing `czfs` release program as a static
 `x86_64-unknown-linux-musl` binary.
 
