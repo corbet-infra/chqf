@@ -87,6 +87,14 @@ enum Command {
         /// The file system types, separated by commas, as in `nfs4,nfs,cifs`.
         types: String,
     },
+    /// Give a running LXC container the host's current mount of a volume (root).
+    /// It works on any FUSE mount, not only ZFS.
+    Attach {
+        /// The mount on the host, the container's init
+        /// process, and the path inside the container.
+        #[arg(value_name = "SOURCE PID TARGET", trailing_var_arg = true)]
+        args: Vec<OsString>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -290,6 +298,7 @@ fn run() -> Result<ExitCode> {
             })?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Attach { args } => Ok(attach(&args)),
         Command::ZilSample { command } => match *command {
             ZilCommand::Collect {
                 seconds,
@@ -366,6 +375,23 @@ fn run() -> Result<ExitCode> {
             let mut stderr = std::io::stderr();
             let code = czfs::guard::run(&czfs::guard::RealSys, &mut stdout, &mut stderr)?;
             Ok(ExitCode::from(code))
+        }
+    }
+}
+
+fn attach(args: &[OsString]) -> ExitCode {
+    let [source, pid, target] = args else {
+        eprintln!("attach: usage: czfs attach SOURCE PID TARGET");
+        return ExitCode::from(64);
+    };
+    let done = czfs::attach::attach(source, &pid.to_string_lossy(), target, "fuse", |line| {
+        println!("attach: {line}");
+    });
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(refusal) => {
+            eprintln!("attach: {}", refusal.message);
+            ExitCode::from(refusal.code)
         }
     }
 }

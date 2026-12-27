@@ -7,7 +7,7 @@ partition-layout check. It also carries two storage diagnostics: `zil-sample`
 the immutable volume-root guard on a throwaway directory). The crate is both a
 library (`czfs`) and a binary (`czfs`). A pass only computes a plan; every
 action runs only when `--apply` is given (`hide`, below, is a service and acts
-at once).
+at once; `attach`, one call for one container, too).
 
 In the family, `czfs` depends on the `cdrv` crate for the shared event and
 disk types, implements the `cdrv::DiskReset` trait, consumes declarations
@@ -27,6 +27,7 @@ czfs zil-sample report [--input <PATH>]
 czfs zil-sample run <MACHINE> [SECONDS] --ssh <COMMAND> --pool <POOL> --probe-dir <DIR> --metrics-url <URL> --metrics-service <NAME> --journal-unit <UNIT> --journal-match <TEXT> [--group <LABEL=PREFIX>]... [--kstat-root <PATH>]
 czfs guard-proof
 czfs hide <TYPES>
+czfs attach SOURCE PID TARGET
 ```
 
 Every command takes `--events-wire` and `--events-out <FILE>` (see "Behaviour").
@@ -214,6 +215,20 @@ table with `findmnt --poll` (util-linux, on `PATH`), and drops a record it made
 itself once the mount is gone. It runs until it is stopped, as root, in the
 mount namespace whose mounts it is to see. It takes over from the
 `gvfs-hide-mounts` program; `src/hide.rs` says how the records are treated.
+
+### `czfs attach SOURCE PID TARGET`
+
+It works on any FUSE mount, not only ZFS. It gives a running LXC container the
+host's current mount of a volume: a container binds the mount it saw at its
+start, so when the process behind a FUSE mount (rclone) restarts on the host,
+the container keeps the dead one. SOURCE is the mount on the host, PID the
+container's init process (`lxc-info -p`), TARGET the path inside the container.
+As root on the host it clones the mount at SOURCE, enters the container's mount
+namespace, detaches the stale FUSE mounts at TARGET and attaches the clone; a
+TARGET that already is the current mount is left alone, one that holds any other
+kind of mount is refused, and a missing one is made. Exit status: 0 done, 2
+SOURCE is not a FUSE mount, 64 a wrong call, 1 otherwise. It needs Linux 5.2 or
+later. `src/attach.rs` says more.
 
 ## Declaration document (`--decl`)
 

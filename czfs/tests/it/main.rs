@@ -1,6 +1,7 @@
 //! czfs's integration tests: every scenario runs against recorded fixtures and
 //! plans actions; nothing touches a pool or a filesystem.
 
+mod attach;
 mod cli;
 mod common;
 mod disks;

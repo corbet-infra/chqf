@@ -48,6 +48,7 @@
 //! ```
 #![forbid(unsafe_code)]
 
+pub mod attach;
 pub mod decl;
 pub mod disks;
 pub mod error;

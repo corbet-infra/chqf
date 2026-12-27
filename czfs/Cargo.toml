@@ -10,6 +10,7 @@ repository = "https://git.corbet.ch/corbet-infra/chqf"
 cdrv = { git = "https://git.corbet.ch/corbet-infra/chql.git", branch = "main" }
 cevt = { git = "https://git.corbet.ch/corbet-infra/chqe.git", branch = "main" }
 clap = { version = "4", features = ["derive", "env"] }
+rustix = { version = "1", features = ["fs", "mount", "thread"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 signal-hook = "0.4"
