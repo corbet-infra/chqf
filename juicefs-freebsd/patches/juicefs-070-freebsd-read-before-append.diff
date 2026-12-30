@@ -1,0 +1,19 @@
+Reason: FreeBSD FUSE reads the last block of a file before it appends to it, through the handle that was opened for writing only. JuiceFS answered
+that read with EBADF unless the kernel writeback cache is on, so every `>>` to an existing file failed and left zero bytes at its end. The handle has a
+reader already (newFileHandle); only this check refused it. The kernel keeps refusing a real read(2) on such a descriptor by itself.
+Licence: Apache-2.0, as the upstream project.
+
+--- a/pkg/vfs/vfs.go
++++ b/pkg/vfs/vfs.go
+@@ -810,8 +810,9 @@
+ 		return
+ 	}
+ 
+-	// there could be read operation for write-only if kernel writeback is enabled
+-	if v.Conf.FuseOpts != nil && !v.Conf.FuseOpts.EnableWriteback && !hasReadPerm(h.flags) {
++	// there could be read operation for write-only if kernel writeback is enabled,
++	// and always on FreeBSD: its FUSE reads the block at the end of a file before it appends to it
++	if v.Conf.FuseOpts != nil && !v.Conf.FuseOpts.EnableWriteback && runtime.GOOS != "freebsd" && !hasReadPerm(h.flags) {
+ 		err = syscall.EBADF
+ 		return
+ 	}

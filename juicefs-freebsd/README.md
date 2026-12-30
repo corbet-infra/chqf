@@ -1,7 +1,7 @@
 # juicefs-freebsd
 
 The package `juicefs-corbet` for FreeBSD 15.2 aarch64: JuiceFS 1.4.2 with our patches (`--staging-dir`, FreeBSD
-support, `umount --flush` fixes, cache directory recovery, opt-in `JFS_CACHE_IO_TIMEOUT`, and upstream #7768) and the
+support, `umount --flush` fixes, cache directory recovery, appending to files on FreeBSD, opt-in `JFS_CACHE_IO_TIMEOUT`, and upstream #7768) and the
 patched `juicedata/go-fuse` fork. It installs `/usr/local/bin/juicefs` and the two licence texts under
 `/usr/local/share/licenses/juicefs-corbet/` (`LICENSE.juicefs` Apache-2.0, `LICENSE.go-fuse` BSD-3-Clause), and nothing
 else: no service, no account, no ports dependencies.

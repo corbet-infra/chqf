@@ -10,9 +10,9 @@
 # Needs: go, clang, ld.lld, curl, tar with xz and zstd, sha256sum, patch, readelf (or llvm-readelf), and FreeBSD's pkg
 # to write the package: `nix shell nixpkgs#pkg -c sh build.sh OUT`.
 set -eu
-REVISION=1 # of our package: raise it when the same JuiceFS version is built differently
-REV=cbcd580 # pinned revision metadata matching the patch set
-REVDATE=2026-12-25
+REVISION=2 # of our package: raise it when the same JuiceFS version is built differently
+REV=p070 # names the patch set in `juicefs version`: its last patch
+REVDATE=2026-12-30
 TRIPLE=aarch64-unknown-freebsd15.2 ABI=FreeBSD:15:aarch64 ARCH=freebsd:15:aarch64:64
 TAGS=nogateway,nowebdav,nocos,nobos,nohdfs,noibmcos,noobs,nooss,noqingstor,nosftp,noswift,noazure,nogs,noufile,nob2,nonfs,nodragonfly,nomysql,notikv,nobadger,noetcd,nocifs,nostorj,noqiniu,notos,noks3,nogspt
 HERE=$(cd "$(dirname "$0")" && pwd)
