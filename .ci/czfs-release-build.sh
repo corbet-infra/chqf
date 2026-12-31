@@ -45,7 +45,7 @@ file -b "$out" | grep -q 'static' || { echo "czfs is not statically linked: $(fi
 [ "$(env -i "$out" --version)" = "czfs $CIDR_RELEASE_VERSION" ] || { echo "czfs --version does not name $CIDR_RELEASE_VERSION" >&2; exit 1; }
 if grep -a -q -E "$work|$cargo_home|$sysroot" "$out"; then echo "a build path is left in the binary" >&2; exit 1; fi
 
-# --- nixfs-zfs static binary (moved in from corbet-nix/nixfs-corbet-ch) ------------------------------------------
+# --- nixfs-zfs static binary (moved in from corbet-nix/nixfs) ------------------------------------------
 mkdir -p "$work/nixfs-zfs"
 git -C "$root" archive HEAD:nixfs-zfs | tar -x -C "$work/nixfs-zfs"
 (cd "$work/nixfs-zfs" && cargo build --locked --release --target "$target")

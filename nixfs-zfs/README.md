@@ -4,7 +4,7 @@ Create-only convergence of ZFS datasets against a declared catalog, plus a catal
 generator for live pools. Standard library only — no external crate dependencies —
 so its supply chain is the standard library and JSON is parsed by `src/json.rs`.
 
-Moved in verbatim from `corbet-nix/nixfs-corbet-ch/tools/nixfs-zfs/` (shared policy
+Moved in verbatim from `corbet-nix/nixfs/tools/nixfs-zfs/` (shared policy
 `lib/zfs-policy.json` -> `zfs-policy.json`); only the `include_str!` path in
 `src/policy.rs` changed, from `../../../lib/zfs-policy.json` to `../zfs-policy.json`.
 
@@ -62,7 +62,7 @@ properties (and user properties, `namespace:name`) may change on a live dataset.
 
 ## Origin
 
-Imported from `corbet-nix/nixfs-corbet-ch` (`tools/nixfs-zfs/`, `lib/zfs-policy.json`,
+Imported from `corbet-nix/nixfs` (`tools/nixfs-zfs/`, `lib/zfs-policy.json`,
 `LICENSE-MIT`, `LICENSE-APACHE`) into `corbet-infra/chqf` as `nixfs-zfs/`. The
 crate keeps its version synchronized with `czfs/Cargo.toml` (currently `0.3.0`) and is
 released through this letter's existing `czfs` release program as a static
