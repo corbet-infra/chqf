@@ -3,6 +3,7 @@
 
 mod collect;
 mod config;
+mod disks;
 mod metrics;
 mod model;
 mod plan;
@@ -73,6 +74,14 @@ enum Cmd {
     Metrics {
         #[arg(long)]
         textfile: Option<PathBuf>,
+    },
+    /// What lies on our own disks (work folders, compile caches, model files) and what of it nobody needs. Only reads.
+    Disks {
+        /// Where to look and what stays (TOML), see examples/disks.toml.
+        #[arg(long, env = "CSRM_DISKS")]
+        rules: PathBuf,
+        #[arg(long)]
+        json: bool,
     },
     /// The service entry: collect, plan, write the state and the metrics textfile.
     Run {
@@ -244,8 +253,20 @@ fn print_plan(p: &Plan) {
 
 fn run() -> Result<(), String> {
     let cli = Cli::parse();
+    // The disks have rules of their own: a machine without the storage catalogue can be looked at too.
+    if let Cmd::Disks { rules, json } = &cli.cmd {
+        let report = disks::report(&disks::load(rules)?, now());
+        if *json {
+            let text = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+            println!("{text}");
+        } else {
+            disks::print(&report);
+        }
+        return Ok(());
+    }
     let cat = load_catalogue(&cli.catalogue)?;
     match cli.cmd {
+        Cmd::Disks { .. } => {} // answered above
         Cmd::Check => println!(
             "catalogue ok: {} providers, {} buckets, {} volumes",
             cat.provider.len(),

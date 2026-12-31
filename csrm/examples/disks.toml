@@ -1,0 +1,22 @@
+# Rules for `csrm disks`: where to look, and what only a person can know. Every part may be left out.
+
+[[folders]]
+root = "/srv/work"                     # each direct child is one work folder
+keep = ["models", "archive-*"]         # stays and is not looked into; `*` is any text
+owners = { "web-*" = "web team" }      # for folders without a work.json
+published = "/srv/git"                 # bare copies <organisation>/<repository>.git: what is there is saved
+
+[[compile]]
+name = "jobs"
+index = "/var/cache/compile/index.db"
+key_formats = [35]                     # the ones an installed cache program uses
+compilers = ["1.101.0 ("]              # how the version text of each compiler in use begins
+
+[[models]]
+root = "/srv/models"
+named_in = ["/etc/apps"]               # settings and start scripts that may name a model
+superseded = { "maker/old-*" = "new" } # same maker, same purpose, about the same memory
+
+[[pool]]
+name = "tank"
+datasets = ["tank/work", "tank/models"]
