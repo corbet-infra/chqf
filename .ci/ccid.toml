@@ -88,7 +88,7 @@ kind = "commands"
 commands = [["sh", "cvgw/tests/run.sh"]]
 
 # --- nixfs-zfs ----------------------------------------------------------------------------------------------------------------
-# Create-only ZFS dataset convergence moved in from nixfs-corbet-ch (std-only crate).
+# Create-only ZFS dataset convergence moved in from nixfs (std-only crate).
 [checks.nixfs-zfs-rust]
 kind = "commands"
 cache_inputs = [".cargo/**",".ci/**",".clippy.toml",".clippy.toml/**",".rustfmt.toml",".rustfmt.toml/**","Cargo.toml","Cargo.toml/**","clippy.toml","clippy.toml/**","examples/**","nixfs-zfs/**","rust-toolchain","rust-toolchain.toml","rust-toolchain.toml/**","rust-toolchain/**","rustfmt.toml","rustfmt.toml/**","schemas/**","tmpfs"]

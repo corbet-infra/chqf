@@ -459,7 +459,7 @@ Private fleet facts (host names, addresses, ports, credentials) stay in the priv
 - `galaxy.yml` declares `corbet.cpmd >= 0.1.0`; the role calls `corbet.cpmd.tls` for the leaf certificate and the
   `corbet.cpmd.sops` lookup for JWT and S3 credentials.
 - The production `weed` build with the patches under `patches/` is defined by the Nix derivation in the nix-level
-  repository (`nixs3-corbet-ch`), which consumes this collection (see `patches/rig/README.md`).
+  repository (`nixs3`), which consumes this collection (see `patches/rig/README.md`).
 - `swfs-tool` is used from a fleet checkout that provides `catalog/cld.toml` and the `ansible/` inventory; it runs the
   playbook this collection ships.
 
